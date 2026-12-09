@@ -333,6 +333,30 @@ TLS-inspecting proxies work. `npm install` may skip Electron's binary download
 `electron` reports a missing binary. `scripts/smoke-desktop.mts [--fake-engine]`
 drives the real UI over the DevTools protocol and saves screenshots.
 
+Beyond chat, the sidebar has:
+
+- **Sessions.** Several sessions run in parallel, one engine process each. A tab
+  gets a dot when it finishes or needs you while you're elsewhere. Opening a
+  folder that already has a live session asks first, since two agents editing
+  the same files overwrite each other. When the window isn't focused, approvals,
+  questions, and finished runs raise a desktop notification; clicking it jumps
+  to the tab.
+- **Usage.** Cost, tokens, and sessions per day from `~/.scissor/traces`, plus a
+  per-session breakdown (models, tools, verify runs) and the experience report.
+  Desktop sessions record traces by default (Settings → Record traces).
+- **Evals.** Runs `scissor eval` or `scissor bench` as a subprocess with live
+  output, and keeps result history with a pass-rate chart. Each run calls a real
+  model and spends credits.
+- **MCP.** Add, edit, enable, or remove servers in `mcp.json`, and test a
+  connection to list its tools. Environment values stay in the main process: the
+  page shows variable names only, and a blank field keeps the stored value.
+
+Shortcuts use Ctrl on Windows and ⌘ on macOS: +O opens a folder, +1…9 switches
+tabs, +W closes a tab, +Shift+S/U/E/M switches page, and +, opens Settings. The
+app menu drops the default reload shortcut, because reloading would lose every
+open tab; if a reload happens anyway, the engines are stopped and their
+sessions stay resumable from History.
+
 ## Codebase retrieval
 
 At session start scissor builds a compact **repo map** (directory tree + top-level

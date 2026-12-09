@@ -6,6 +6,10 @@
   "bin": {
     "scissor": "./dist/index.js"
   },
+  "exports": {
+    "./insights": "./dist/insights.js",
+    "./package.json": "./package.json"
+  },
   "files": ["dist"],
   "scripts": {
     "build": "tsup",

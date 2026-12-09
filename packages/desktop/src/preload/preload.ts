@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
-import { IPC, type EngineUpdate, type ScissorBridge } from "../shared/bridge.js";
+import { IPC, type EngineUpdate, type EvalUpdate, type FocusTarget, type ScissorBridge } from "../shared/bridge.js";
 
 const bridge: ScissorBridge = {
   platform: process.platform,
@@ -22,6 +22,28 @@ const bridge: ScissorBridge = {
   keyStatus: () => ipcRenderer.invoke(IPC.KeyStatus),
   setKey: (provider, key) => ipcRenderer.invoke(IPC.SetKey, provider, key),
   openExternal: (url) => ipcRenderer.invoke(IPC.OpenExternal, url),
+  setNotifications: (enabled) => ipcRenderer.invoke(IPC.SetNotifications, enabled),
+  usage: () => ipcRenderer.invoke(IPC.Usage),
+  traceDetail: (id) => ipcRenderer.invoke(IPC.TraceDetail, id),
+  experience: () => ipcRenderer.invoke(IPC.Experience),
+  mcpList: () => ipcRenderer.invoke(IPC.McpList),
+  mcpSave: (draft, previousName) => ipcRenderer.invoke(IPC.McpSave, draft, previousName),
+  mcpRemove: (name) => ipcRenderer.invoke(IPC.McpRemove, name),
+  mcpSetEnabled: (name, enabled) => ipcRenderer.invoke(IPC.McpSetEnabled, name, enabled),
+  mcpTest: (name) => ipcRenderer.invoke(IPC.McpTest, name),
+  evalStart: (opts) => ipcRenderer.invoke(IPC.EvalStart, opts),
+  evalCancel: () => ipcRenderer.invoke(IPC.EvalCancel),
+  evalHistory: () => ipcRenderer.invoke(IPC.EvalHistory),
+  onEvalUpdate: (listener) => {
+    const handler = (_e: IpcRendererEvent, update: EvalUpdate) => listener(update);
+    ipcRenderer.on(IPC.EvalUpdate, handler);
+    return () => ipcRenderer.removeListener(IPC.EvalUpdate, handler);
+  },
+  onFocus: (listener) => {
+    const handler = (_e: IpcRendererEvent, target: FocusTarget) => listener(target);
+    ipcRenderer.on(IPC.Focus, handler);
+    return () => ipcRenderer.removeListener(IPC.Focus, handler);
+  },
 };
 
 contextBridge.exposeInMainWorld("scissor", bridge);

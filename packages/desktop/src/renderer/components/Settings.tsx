@@ -1,29 +1,8 @@
 import { useEffect, useState } from "react";
 import type { ApprovalPolicy, ProviderId } from "@scissor/core";
 import type { KeyStoreStatus } from "../../shared/bridge.js";
+import type { Preferences } from "../prefs.js";
 import { cleanIpcError } from "../state.js";
-
-export interface Preferences {
-  approvalPolicy: ApprovalPolicy;
-}
-
-const PREFS_KEY = "scissor.prefs";
-
-export function loadPrefs(): Preferences {
-  try {
-    const p = JSON.parse(localStorage.getItem(PREFS_KEY) ?? "{}") as Partial<Preferences>;
-    const policy = p.approvalPolicy;
-    return {
-      approvalPolicy: policy === "confirm-each" || policy === "auto" ? policy : "plan-gate",
-    };
-  } catch {
-    return { approvalPolicy: "plan-gate" };
-  }
-}
-
-export function savePrefs(p: Preferences): void {
-  localStorage.setItem(PREFS_KEY, JSON.stringify(p));
-}
 
 const POLICY_HELP: Record<ApprovalPolicy, string> = {
   "plan-gate": "Approve a plan up front, then edits run without asking (dangerous actions still ask).",
@@ -78,6 +57,21 @@ export function Settings({ prefs, onPrefs, onClose }: Props) {
             <b>{p}</b> <span className="muted">{POLICY_HELP[p]}</span>
           </label>
         ))}
+
+        <h3>Sessions</h3>
+        <label className="radio">
+          <input type="checkbox" checked={prefs.trace} onChange={(e) => onPrefs({ ...prefs, trace: e.target.checked })} />
+          <b>Record traces</b> <span className="muted">Write a trace to ~/.scissor/traces for the Usage page.</span>
+        </label>
+        <label className="radio">
+          <input
+            type="checkbox"
+            checked={prefs.notifications}
+            onChange={(e) => onPrefs({ ...prefs, notifications: e.target.checked })}
+          />
+          <b>Notifications</b>{" "}
+          <span className="muted">Notify when a session needs you or finishes while the window isn't focused.</span>
+        </label>
 
         <h3>API keys</h3>
         <p className="muted">

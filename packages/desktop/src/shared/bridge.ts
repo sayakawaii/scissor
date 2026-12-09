@@ -17,7 +17,11 @@ import type {
   SessionInfo,
   SessionRunResult,
   SessionStateResult,
+  ExperienceReport,
 } from "@scissor/core";
+import type { DailyUsage, TraceReport, TraceSummary } from "@scissor/cli/insights";
+
+export type { DailyUsage, ExperienceReport, TraceReport, TraceSummary };
 
 export const IPC = {
   PickWorkspace: "scissor:pickWorkspace",
@@ -35,6 +39,21 @@ export const IPC = {
   KeyStatus: "scissor:keyStatus",
   SetKey: "scissor:setKey",
   OpenExternal: "scissor:openExternal",
+  Usage: "scissor:usage",
+  TraceDetail: "scissor:traceDetail",
+  Experience: "scissor:experience",
+  McpList: "scissor:mcpList",
+  McpSave: "scissor:mcpSave",
+  McpRemove: "scissor:mcpRemove",
+  McpSetEnabled: "scissor:mcpSetEnabled",
+  McpTest: "scissor:mcpTest",
+  EvalStart: "scissor:evalStart",
+  EvalCancel: "scissor:evalCancel",
+  EvalHistory: "scissor:evalHistory",
+  EvalUpdate: "scissor:evalUpdate",
+  SetNotifications: "scissor:setNotifications",
+  /** Main asks the renderer to show a session (e.g. a notification was clicked). */
+  Focus: "scissor:focus",
 } as const;
 
 export interface StartSessionOptions {
@@ -44,6 +63,8 @@ export interface StartSessionOptions {
   approvalPolicy?: ApprovalPolicy;
   provider?: ProviderId;
   model?: string;
+  /** Write a JSONL trace to ~/.scissor/traces (feeds the usage page). */
+  trace?: boolean;
 }
 
 export interface EngineHandle {
@@ -96,6 +117,90 @@ export interface KeyStoreStatus {
   providers: ProviderKeyStatus[];
 }
 
+export interface UsageData {
+  traceDir: string;
+  traces: TraceSummary[];
+  daily: DailyUsage[];
+}
+
+/** An MCP server as the renderer sees it: env values never leave main. */
+export interface McpServerView {
+  name: string;
+  transport: "stdio" | "http";
+  command?: string;
+  args: string[];
+  url?: string;
+  cwd?: string;
+  envKeys: string[];
+  enabled: boolean;
+  autoApprove: string[];
+}
+
+export interface McpListResult {
+  /** The config file being edited (honors SCISSOR_MCP_CONFIG). */
+  path: string;
+  servers: McpServerView[];
+}
+
+export interface McpServerDraft {
+  name: string;
+  transport: "stdio" | "http";
+  command?: string;
+  args: string[];
+  url?: string;
+  cwd?: string;
+  /** `null` keeps the stored value for that variable; omitted keys are removed. */
+  env: Record<string, string | null>;
+  enabled: boolean;
+  autoApprove: string[];
+}
+
+export interface McpTestResult {
+  ok: boolean;
+  error?: string;
+  tools: { name: string; description: string }[];
+  log: string[];
+  ms?: number;
+}
+
+export type EvalSuite = "eval" | "bench";
+
+export interface EvalRunOptions {
+  suite: EvalSuite;
+  /** Comma-separated provider ids, or "all"; default provider when omitted. */
+  provider?: string;
+  tasks?: string[];
+}
+
+export interface EvalTaskResult {
+  taskId: string;
+  title: string;
+  pass: boolean;
+  detail: string;
+  turns: number;
+  elapsedMs: number;
+  timedOut: boolean;
+}
+
+export interface EvalRecord {
+  id: string;
+  suite: EvalSuite;
+  startedAt: string;
+  durationMs: number;
+  exitCode: number | null;
+  provider: string;
+  model: string;
+  passed: number;
+  total: number;
+  results: EvalTaskResult[];
+  /** Set when the run produced no results (cancelled, crashed, bad args). */
+  error?: string;
+}
+
+export type FocusTarget = { kind: "session"; engineId: string } | { kind: "evals" };
+
+export type EvalUpdate = { kind: "line"; line: string } | { kind: "done"; record: EvalRecord };
+
 export interface ScissorBridge {
   platform: string;
   pickWorkspace(): Promise<string | null>;
@@ -115,4 +220,19 @@ export interface ScissorBridge {
   /** Store (or with `null`, delete) a provider key. */
   setKey(provider: ProviderId, key: string | null): Promise<void>;
   openExternal(url: string): Promise<void>;
+  setNotifications(enabled: boolean): Promise<void>;
+  usage(): Promise<UsageData>;
+  traceDetail(id: string): Promise<TraceReport | null>;
+  experience(): Promise<ExperienceReport>;
+  mcpList(): Promise<McpListResult>;
+  mcpSave(draft: McpServerDraft, previousName?: string): Promise<McpServerView>;
+  mcpRemove(name: string): Promise<void>;
+  mcpSetEnabled(name: string, enabled: boolean): Promise<void>;
+  mcpTest(name: string): Promise<McpTestResult>;
+  evalStart(opts: EvalRunOptions): Promise<void>;
+  evalCancel(): Promise<boolean>;
+  evalHistory(): Promise<EvalRecord[]>;
+  onEvalUpdate(listener: (update: EvalUpdate) => void): () => void;
+  /** Main asks to bring a session or page forward (a notification was clicked). */
+  onFocus(listener: (target: FocusTarget) => void): () => void;
 }

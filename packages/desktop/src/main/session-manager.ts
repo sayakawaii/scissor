@@ -72,6 +72,7 @@ export class SessionManager {
         ...(options.approvalPolicy ? { approvalPolicy: options.approvalPolicy } : {}),
         ...(options.provider ? { provider: options.provider } : {}),
         ...(options.model ? { model: options.model } : {}),
+        ...(options.trace !== undefined ? { trace: options.trace } : {}),
       });
       return { engineId, info };
     } catch (err) {

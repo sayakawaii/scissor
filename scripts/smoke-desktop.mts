@@ -24,6 +24,21 @@ const electron = path.resolve("node_modules/electron/dist", process.platform ===
 const outDir = mkdtempSync(path.join(tmpdir(), "scissor-smoke-"));
 const workspace = mkdtempSync(path.join(tmpdir(), "scissor-smoke-ws-"));
 writeFileSync(path.join(workspace, "hello.txt"), "hi\n");
+const mac = process.platform === "darwin";
+const mcpConfig = path.join(outDir, "mcp.json");
+writeFileSync(
+  mcpConfig,
+  JSON.stringify({
+    mcpServers: {
+      "smoke-echo": {
+        command: process.execPath,
+        args: ["--import", "tsx", path.resolve("scripts/fixtures/mcp-echo-server.mts")],
+        cwd: process.cwd(),
+        enabled: false,
+      },
+    },
+  }),
+);
 
 const sessionId = `desktop-smoke-${Date.now()}`;
 await saveSession({
@@ -54,6 +69,7 @@ const app = spawn(electron, [path.resolve("packages/desktop"), `--remote-debuggi
   env: {
     ...process.env,
     ELECTRON_ENABLE_LOGGING: "1",
+    SCISSOR_MCP_CONFIG: mcpConfig,
     ...(fakeEngine ? { SCISSOR_ENGINE_ENTRY: path.resolve("scripts/fixtures/fake-engine.mjs") } : {}),
   },
 });
@@ -150,8 +166,29 @@ try {
   console.log(`run outcome: ${String(last).slice(0, 300)}`);
   await shot("3-after-run");
 
-  await evaluate(`document.querySelector(".tab-close").click()`);
-  await waitFor(`document.querySelector(".welcome") !== null`, "tab closed");
+  const key = (k: string, shift = false) =>
+    evaluate(`window.dispatchEvent(new KeyboardEvent("keydown", { key: ${JSON.stringify(k)}, ctrlKey: ${!mac}, metaKey: ${mac}, shiftKey: ${shift} }))`);
+
+  await key("U", true);
+  await waitFor(`document.querySelector(".page h2")?.textContent === "Usage" && !document.querySelector(".page.muted")`, "usage page");
+  await shot("4-usage");
+
+  await evaluate(`[...document.querySelectorAll(".nav-item")].find(b => b.textContent.startsWith("Evals")).click()`);
+  await waitFor(`document.querySelector(".page h2")?.textContent === "Evals"`, "evals page");
+  await shot("5-evals");
+
+  await key("M", true);
+  await waitFor(`[...document.querySelectorAll(".mcp-card b")].some(b => b.textContent === "smoke-echo")`, "mcp page lists the temp config");
+  await evaluate(`[...document.querySelectorAll(".mcp-card")].find(c => c.textContent.includes("smoke-echo")).querySelector("button").click()`);
+  await waitFor(`document.querySelector(".mcp-test") !== null`, "mcp test finished", 60_000);
+  const testText = String(await evaluate(`document.querySelector(".mcp-test").textContent`));
+  assert.match(testText, /Connected/, `mcp test: ${testText}`);
+  await shot("6-mcp");
+
+  await evaluate(`document.querySelector(".tab").click()`);
+  await waitFor(`document.querySelector(".composer") !== null`, "back to the session");
+  await key("w");
+  await waitFor(`document.querySelector(".welcome") !== null`, "tab closed by shortcut");
   console.log("smoke-desktop: UI checks passed");
 } finally {
   ws?.close();

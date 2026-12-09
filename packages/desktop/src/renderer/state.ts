@@ -13,7 +13,7 @@ import type {
   ToolPreview,
   ToolResult,
 } from "@scissor/core";
-import type { DistributiveOmit, HostPrompt } from "../shared/bridge.js";
+import type { DistributiveOmit, EvalRecord, HostPrompt } from "../shared/bridge.js";
 
 export type ChatItem =
   | { kind: "user"; id: string; text: string }
@@ -241,45 +241,169 @@ export function reduce(v: SessionView, a: Action): SessionView {
   }
 }
 
+export type Page = "sessions" | "usage" | "evals" | "mcp";
+
 export interface AppState {
   views: Record<string, SessionView>;
   /** Open sessions in tab order. */
   order: string[];
   active: string | null;
+  page: Page;
+  /** Sessions with something new the user hasn't looked at (finished, failed, waiting). */
+  unread: string[];
 }
 
 export type AppAction =
   | { type: "open"; engineId: string; info: SessionInfo }
   | { type: "close"; engineId: string }
   | { type: "activate"; engineId: string }
+  | { type: "page"; page: Page }
   | { type: "session"; engineId: string; action: Action };
 
-export const initialAppState: AppState = { views: {}, order: [], active: null };
+export const initialAppState: AppState = { views: {}, order: [], active: null, page: "sessions", unread: [] };
+
+/** Actions that mean a background session wants the user's attention. */
+function needsAttention(a: Action): boolean {
+  return a.type === "run_end" || a.type === "run_error" || a.type === "prompt" || a.type === "exit";
+}
+
+function markRead(unread: string[], engineId: string | null): string[] {
+  return engineId && unread.includes(engineId) ? unread.filter((id) => id !== engineId) : unread;
+}
 
 export function reduceApp(s: AppState, a: AppAction): AppState {
   switch (a.type) {
     case "open":
       return {
+        ...s,
         views: { ...s.views, [a.engineId]: createView(a.engineId, a.info) },
         order: [...s.order, a.engineId],
         active: a.engineId,
+        page: "sessions",
       };
     case "close": {
       const { [a.engineId]: _closed, ...views } = s.views;
       const idx = s.order.indexOf(a.engineId);
       const order = s.order.filter((id) => id !== a.engineId);
       const active = s.active === a.engineId ? (order[Math.min(idx, order.length - 1)] ?? null) : s.active;
-      return { views, order, active };
+      return { ...s, views, order, active, unread: markRead(markRead(s.unread, a.engineId), active) };
     }
     case "activate":
-      return s.views[a.engineId] ? { ...s, active: a.engineId } : s;
+      return s.views[a.engineId]
+        ? { ...s, active: a.engineId, page: "sessions", unread: markRead(s.unread, a.engineId) }
+        : s;
+    case "page":
+      return {
+        ...s,
+        page: a.page,
+        unread: a.page === "sessions" ? markRead(s.unread, s.active) : s.unread,
+      };
     case "session": {
       const view = s.views[a.engineId];
       // Updates for a closed tab (e.g. its exit notice) are dropped.
       if (!view) return s;
-      return { ...s, views: { ...s.views, [a.engineId]: reduce(view, a.action) } };
+      const visible = s.page === "sessions" && s.active === a.engineId;
+      const unread =
+        !visible && needsAttention(a.action) && !s.unread.includes(a.engineId) ? [...s.unread, a.engineId] : s.unread;
+      return { ...s, views: { ...s.views, [a.engineId]: reduce(view, a.action) }, unread };
     }
   }
+}
+
+export interface EvalState {
+  running: boolean;
+  /** Live output of the current (or last) run, newest last, capped. */
+  lines: string[];
+  last?: EvalRecord;
+}
+
+export type EvalAction =
+  | { type: "start" }
+  /** The run never started (validation error, one already running). */
+  | { type: "failed" }
+  | { type: "line"; line: string }
+  | { type: "done"; record: EvalRecord };
+
+export const EVAL_LOG_LIMIT = 500;
+export const initialEvalState: EvalState = { running: false, lines: [] };
+
+export function reduceEval(s: EvalState, a: EvalAction): EvalState {
+  switch (a.type) {
+    case "start":
+      return { running: true, lines: [], ...(s.last ? { last: s.last } : {}) };
+    case "failed":
+      return { ...s, running: false };
+    case "line": {
+      const lines = s.lines.length >= EVAL_LOG_LIMIT ? s.lines.slice(-(EVAL_LOG_LIMIT - 1)) : s.lines.slice();
+      lines.push(a.line);
+      return { ...s, lines };
+    }
+    case "done":
+      return { ...s, running: false, last: a.record };
+  }
+}
+
+/** Pass rate per run for a history chart, oldest first, runs without results skipped. */
+export function passRateSeries(history: EvalRecord[], suite: EvalRecord["suite"], limit = 30): { id: string; rate: number; label: string }[] {
+  return history
+    .filter((r) => r.suite === suite && r.total > 0 && !r.error)
+    .slice(0, limit)
+    .reverse()
+    .map((r) => ({
+      id: r.id,
+      rate: r.passed / r.total,
+      label: `${new Date(r.startedAt).toLocaleString()} · ${r.provider}/${r.model} · ${r.passed}/${r.total}`,
+    }));
+}
+
+/** Compare workspace paths the way the OS does (case-insensitive on Windows and macOS). */
+export function sameWorkspace(a: string, b: string, platform: string): boolean {
+  const norm = (p: string) => {
+    let n = p.replace(/\\/g, "/").replace(/\/+$/, "");
+    if (platform === "win32" || platform === "darwin") n = n.toLowerCase();
+    return n;
+  };
+  return norm(a) === norm(b);
+}
+
+/** A live (not ended) open session already working in `workspaceRoot`, if any. */
+export function liveSessionIn(app: AppState, workspaceRoot: string, platform: string): string | undefined {
+  return app.order.find((id) => {
+    const v = app.views[id];
+    return v !== undefined && !v.ended && sameWorkspace(v.info.workspaceRoot, workspaceRoot, platform);
+  });
+}
+
+export type Shortcut =
+  | { type: "open" }
+  | { type: "closeTab" }
+  | { type: "tab"; index: number }
+  | { type: "settings" }
+  | { type: "page"; page: Page };
+
+export interface KeyLike {
+  key: string;
+  ctrlKey: boolean;
+  metaKey: boolean;
+  shiftKey: boolean;
+  altKey: boolean;
+}
+
+/** Map a keydown to an app shortcut. The modifier is Cmd on macOS and Ctrl elsewhere. */
+export function shortcutFor(e: KeyLike, platform: string): Shortcut | undefined {
+  const mod = platform === "darwin" ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+  if (!mod || e.altKey) return undefined;
+  const key = e.key.toLowerCase();
+  if (e.shiftKey) {
+    const pages: Record<string, Page> = { s: "sessions", u: "usage", e: "evals", m: "mcp" };
+    const page = pages[key];
+    return page ? { type: "page", page } : undefined;
+  }
+  if (key === "o") return { type: "open" };
+  if (key === "w") return { type: "closeTab" };
+  if (key === ",") return { type: "settings" };
+  if (/^[1-9]$/.test(key)) return { type: "tab", index: Number(key) - 1 };
+  return undefined;
 }
 
 /** Electron prefixes errors thrown across IPC; show only the engine's message. */
