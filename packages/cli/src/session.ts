@@ -27,6 +27,7 @@ import {
   resolveModel,
   routerWouldHelp,
   saveSession,
+  type AgentCallbacks,
   type ApprovalDecision,
   type ApprovalPolicy,
   type ExperienceTermination,
@@ -100,6 +101,17 @@ function resolveSandbox(workspaceRoot: string): SandboxPolicy {
   });
 }
 
+/**
+ * Sink for session diagnostics (router escalations, MCP server output, the
+ * trace path). The terminal writes them to stderr; `serve` forwards them over
+ * the protocol so they never corrupt its stdout channel.
+ */
+export type SessionLogger = (level: "info" | "warn", message: string) => void;
+
+export const stderrLogger: SessionLogger = (level, message) => {
+  process.stderr.write((level === "warn" ? theme.warn(message) : theme.dim(message)) + "\n");
+};
+
 export interface SessionOptions {
   provider?: ProviderId;
   approvalPolicy?: ApprovalPolicy;
@@ -127,6 +139,8 @@ export interface SessionOptions {
   model?: string;
   /** Write a structured JSONL trace of the session to ~/.scissor/traces. */
   trace?: boolean;
+  /** Where session diagnostics go (default: stderr). */
+  log?: SessionLogger;
 }
 
 export interface Session {
@@ -149,6 +163,7 @@ export interface Session {
 async function connectMcp(
   workspaceRoot: string,
   enabled: boolean,
+  log: SessionLogger,
 ): Promise<McpManager | undefined> {
   if (!enabled || process.env.SCISSOR_NO_MCP === "1") return undefined;
   const config = await loadMcpConfig().catch(() => ({ mcpServers: {} }));
@@ -156,7 +171,7 @@ async function connectMcp(
   const mgr = await McpManager.connect({
     config,
     workspaceRoot,
-    onLog: (line) => process.stderr.write(theme.dim(line) + "\n"),
+    onLog: (line) => log("info", line),
   });
   return mgr;
 }
@@ -172,6 +187,7 @@ function createProviderForSession(
   config: ScissorConfig,
   providerId: ProviderId,
   opts: SessionOptions,
+  log: SessionLogger,
   tracer?: Tracer,
 ): { provider: LLMProvider; model: string } {
   const routerDisabled = opts.router === false || process.env.SCISSOR_NO_ROUTER === "1";
@@ -197,16 +213,12 @@ function createProviderForSession(
       });
       // Only surface escalations (strong tier); cheap turns are the quiet path.
       if (d.tier === "strong") {
-        process.stderr.write(
-          theme.dim(`  \u21b3 router \u2192 ${d.tierLabel} [${d.reasons.join(", ") || `score ${d.score}`}]`) + "\n",
-        );
+        log("info", `  \u21b3 router \u2192 ${d.tierLabel} [${d.reasons.join(", ") || `score ${d.score}`}]`);
       }
     },
   });
   if (routed.degraded) {
-    process.stderr.write(
-      theme.warn("  router: no API key for the strong tier; using the cheap tier for all turns.") + "\n",
-    );
+    log("warn", "  router: no API key for the strong tier; using the cheap tier for all turns.");
   }
   return { provider: routed.provider, model: routed.label };
 }
@@ -347,7 +359,8 @@ export async function createSession(opts: SessionOptions = {}): Promise<Session>
   const traceEnabled = !(opts.trace === false || process.env.SCISSOR_NO_TRACE === "1");
   const tracesDir = path.join(getConfigDir(), "traces");
   const tracer = traceEnabled ? createTracer(path.join(tracesDir, `${sessionId}.jsonl`)) : undefined;
-  const { provider, model } = createProviderForSession(config, providerId, opts, tracer);
+  const log = opts.log ?? stderrLogger;
+  const { provider, model } = createProviderForSession(config, providerId, opts, log, tracer);
   const workspaceRoot = opts.resume?.workspaceRoot ?? opts.workspaceRoot ?? process.cwd();
   const approvalPolicy = opts.resume?.approvalPolicy ?? opts.approvalPolicy ?? "plan-gate";
   const selfEdit = opts.selfEdit ?? false;
@@ -441,7 +454,7 @@ export async function createSession(opts: SessionOptions = {}): Promise<Session>
 
   let baseTools = opts.chatOnly ? chatTools() : defaultTools({ selfEdit });
   if (retrieveDisabled) baseTools = baseTools.filter((t) => t.name !== "retrieve");
-  const mcp = await connectMcp(workspaceRoot, opts.mcp === true);
+  const mcp = await connectMcp(workspaceRoot, opts.mcp === true, log);
   const tools: Tool[] = mcp ? [...baseTools, ...mcp.tools] : baseTools;
 
   const sandbox = resolveSandbox(workspaceRoot);
@@ -513,7 +526,7 @@ export async function createSession(opts: SessionOptions = {}): Promise<Session>
     // Cap retention so default-on tracing can't grow without bound.
     const keep = Number.parseInt(process.env.SCISSOR_TRACE_KEEP ?? "", 10);
     pruneTraces(tracesDir, Number.isFinite(keep) && keep > 0 ? keep : DEFAULT_TRACE_KEEP);
-    process.stderr.write(theme.dim(`  trace: ${tracer.filePath}`) + "\n");
+    log("info", `  trace: ${tracer.filePath}`);
   }
 
   return { agent, config, providerId, model, workspaceRoot, data, sandbox, mcp, tracer };
@@ -621,85 +634,81 @@ export interface CallbackOptions {
   nonInteractive?: boolean;
 }
 
-/** Wire the standard CLI callbacks around an agent run, with optional tracing. */
-export function makeCallbacks(renderer: TurnRenderer, tracer?: Tracer, opts: CallbackOptions = {}) {
+/**
+ * Layer trace recording onto any set of callbacks (terminal or protocol), so
+ * every front end feeds the experience layer identically. Returns `base`
+ * unchanged when tracing is off.
+ */
+export function traceCallbacks(base: AgentCallbacks, tracer?: Tracer): AgentCallbacks {
+  if (!tracer) return base;
+  const { onRequestApproval, onAskUser, onPresentPlan } = base;
   return {
-    onAssistantText: renderer.onAssistantText,
-    onTurnStart: (turn: number) => {
-      renderer.onTurnStart();
-      tracer?.record("turn", { turn });
+    ...base,
+    onTurnStart: (turn) => {
+      base.onTurnStart?.(turn);
+      tracer.record("turn", { turn });
     },
-    onToolStart: (call: Parameters<TurnRenderer["onToolStart"]>[0], preview?: Parameters<TurnRenderer["onToolStart"]>[1]) => {
-      tracer?.toolStart(call.id);
-      renderer.onToolStart(call, preview);
+    onToolStart: (call, preview) => {
+      tracer.toolStart(call.id);
+      base.onToolStart?.(call, preview);
     },
-    onToolEnd: (
-      call: { id: string; name: string; arguments?: Record<string, unknown> },
-      result: { isError?: boolean; content?: string },
-    ) => {
-      renderer.onToolEnd(call, result as Parameters<TurnRenderer["onToolEnd"]>[1]);
+    onToolEnd: (call, result) => {
+      base.onToolEnd?.(call, result);
       recordToolEvent(tracer, call, result);
     },
-    onRequestApproval: async (call: ToolCall, preview: ToolPreview): Promise<ApprovalDecision> => {
-      const decision = opts.nonInteractive
-        ? await autoApprove(call, preview)
-        : await promptApproval(call, preview);
-      // Decision is low-cardinality ("approve" | "reject" | "always"); no content.
-      tracer?.record("approval", { name: call.name, decision });
-      return decision;
+    ...(onRequestApproval && {
+      onRequestApproval: async (call, preview) => {
+        const decision = await onRequestApproval(call, preview);
+        // Decision is low-cardinality ("approve" | "reject" | "always"); no content.
+        tracer.record("approval", { name: call.name, decision });
+        return decision;
+      },
+    }),
+    ...(onAskUser && {
+      onAskUser: async (question, options, allowMultiple) => {
+        const answer = await onAskUser(question, options, allowMultiple);
+        // Privacy: record only the shape of the interaction, never the question or
+        // the free-text answer (doc §6 — no user content in the experience store).
+        tracer.record("ask_user", { options: options?.length ?? 0 });
+        return answer;
+      },
+    }),
+    ...(onPresentPlan && {
+      onPresentPlan: async (summary, steps) => {
+        const decision = await onPresentPlan(summary, steps);
+        tracer.record("plan", { steps: steps.length, decision: decision.action });
+        return decision;
+      },
+    }),
+    onUsage: (u) => {
+      base.onUsage?.(u);
+      tracer.record("usage", { ...u });
     },
-    onAskUser: async (
-      question: string,
-      options?: string[],
-      allowMultiple?: boolean,
-    ): Promise<string> => {
-      const answer = opts.nonInteractive
-        ? await autoAnswerAsk(question, options)
-        : await promptAskUser(question, options, allowMultiple);
-      // Privacy: record only the shape of the interaction, never the question or
-      // the free-text answer (doc §6 — no user content in the experience store).
-      tracer?.record("ask_user", { options: options?.length ?? 0 });
-      return answer;
+    onVerifyResult: (r) => {
+      base.onVerifyResult?.(r);
+      tracer.record("verify", { ok: r.ok, summary: r.summary, skipped: r.skipped });
     },
-    onPresentPlan: async (summary: string, steps: string[]): Promise<PlanDecision> => {
-      const handler = opts.nonInteractive ? autoApprovePlan : promptPlan;
-      const decision = await handler(summary, steps);
-      tracer?.record("plan", { steps: steps.length, decision: decision.action });
-      return decision;
-    },
-    onUsage: (u: { promptTokens?: number; completionTokens?: number; totalTokens?: number }) =>
-      tracer?.record("usage", { ...u }),
-    onVerifyStart: renderer.onVerifyStart,
-    onVerifyResult: (r: { ok: boolean; summary: string; skipped?: boolean }) => {
-      renderer.onVerifyResult(r);
-      tracer?.record("verify", { ok: r.ok, summary: r.summary, skipped: r.skipped });
-    },
-    onCompact: (info: { summarizedMessages: number; beforeChars: number; afterChars: number }) => {
-      renderer.onCompact(info);
-      tracer?.record("compact", {
+    onCompact: (info) => {
+      base.onCompact?.(info);
+      tracer.record("compact", {
         summarizedMessages: info.summarizedMessages,
         saved: Math.max(0, info.beforeChars - info.afterChars),
       });
     },
-    onSubagentStart: (task: string, depth: number) => {
-      renderer.onSubagentStart(task, depth);
-      tracer?.record("subagent", { phase: "start", depth, task: task.slice(0, 200) });
+    onSubagentStart: (task, depth) => {
+      base.onSubagentStart?.(task, depth);
+      tracer.record("subagent", { phase: "start", depth, task: task.slice(0, 200) });
     },
-    onSubagentEnd: (summary: string, depth: number) => {
-      renderer.onSubagentEnd(summary, depth);
-      tracer?.record("subagent", { phase: "end", depth });
+    onSubagentEnd: (summary, depth) => {
+      base.onSubagentEnd?.(summary, depth);
+      tracer.record("subagent", { phase: "end", depth });
     },
     // E3 Estimate (observe-only, Phase 1): record the up-front scope estimate so
     // it can be correlated with outcomes later. Low-cardinality + secret-free
     // (no user content; rationale strings are generic cue labels).
-    onEstimate: (op: {
-      difficulty: number;
-      scope: string;
-      risk: string;
-      confidence: number;
-      rationale: string[];
-    }) => {
-      tracer?.record("estimate", {
+    onEstimate: (op) => {
+      base.onEstimate?.(op);
+      tracer.record("estimate", {
         difficulty: op.difficulty,
         scope: op.scope,
         risk: op.risk,
@@ -708,6 +717,34 @@ export function makeCallbacks(renderer: TurnRenderer, tracer?: Tracer, opts: Cal
       });
     },
   };
+}
+
+/** Wire the standard CLI callbacks around an agent run, with optional tracing. */
+export function makeCallbacks(
+  renderer: TurnRenderer,
+  tracer?: Tracer,
+  opts: CallbackOptions = {},
+): AgentCallbacks {
+  const terminal: AgentCallbacks = {
+    onAssistantText: renderer.onAssistantText,
+    onTurnStart: () => renderer.onTurnStart(),
+    onToolStart: renderer.onToolStart,
+    onToolEnd: renderer.onToolEnd,
+    onRequestApproval: (call: ToolCall, preview: ToolPreview): Promise<ApprovalDecision> =>
+      opts.nonInteractive ? autoApprove(call, preview) : promptApproval(call, preview),
+    onAskUser: (question: string, options?: string[], allowMultiple?: boolean): Promise<string> =>
+      opts.nonInteractive
+        ? autoAnswerAsk(question, options)
+        : promptAskUser(question, options, allowMultiple),
+    onPresentPlan: (summary: string, steps: string[]): Promise<PlanDecision> =>
+      (opts.nonInteractive ? autoApprovePlan : promptPlan)(summary, steps),
+    onVerifyStart: renderer.onVerifyStart,
+    onVerifyResult: renderer.onVerifyResult,
+    onCompact: renderer.onCompact,
+    onSubagentStart: renderer.onSubagentStart,
+    onSubagentEnd: renderer.onSubagentEnd,
+  };
+  return traceCallbacks(terminal, tracer);
 }
 
 export function friendlyError(err: unknown): string {

@@ -297,6 +297,19 @@ program
     process.exit(code);
   });
 
+program
+  .command("serve")
+  .description("run the engine as a JSON-RPC server for a GUI host (one session per process)")
+  .option("--stdio", "speak newline-delimited JSON-RPC over stdin/stdout (the only transport)")
+  .action(async (opts: { stdio?: boolean }) => {
+    if (!opts.stdio) {
+      process.stderr.write(theme.err("serve requires --stdio\n"));
+      process.exit(2);
+    }
+    const { runServeStdio } = await import("./serve/stdio.js");
+    process.exit(await runServeStdio());
+  });
+
 // Hidden: the supervised agent child process.
 program
   .command("__agent", { hidden: true })

@@ -20,6 +20,7 @@ export * from "./mcp/config.js";
 export * from "./mcp/client.js";
 export * from "./tools/index.js";
 export * from "./experience/index.js";
+export * from "./protocol/index.js";
 export {
   createProvider,
   createRoutedProvider,
