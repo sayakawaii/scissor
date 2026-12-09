@@ -39,6 +39,7 @@ import {
   NO_ANSWER_TEXT,
   type ServeSession,
 } from "../packages/cli/src/serve/server.js";
+import { friendlyError } from "../packages/cli/src/session.js";
 import { createTracer, type Tracer } from "../packages/cli/src/trace.js";
 
 type Step = ChatResult & { stream?: string[]; wait?: boolean };
@@ -392,6 +393,24 @@ for (const reply of [{ decision: "reject" }, { decision: "yes please" }, new Err
   assert.deepEqual([...byId.keys()].sort(), [1, 2, 3]);
   assert.equal(byId.get(2)!.error?.code, RpcErrorCode.InvalidParams);
   assert.ok(byId.get(3)!.result !== undefined, "shutdown answered before exit");
+}
+
+// 9. Network errors name their cause instead of a bare "Connection error.".
+{
+  const err = Object.assign(new Error("Connection error."), {
+    cause: Object.assign(new Error("unable to get local issuer certificate"), { code: "UNABLE_TO_GET_ISSUER_CERT_LOCALLY" }),
+  });
+  assert.equal(friendlyError(err), "Connection error. (UNABLE_TO_GET_ISSUER_CERT_LOCALLY)");
+  assert.equal(friendlyError(Object.assign(new Error("boom"), { cause: { message: "socket hang up" } })), "boom (socket hang up)");
+  assert.equal(friendlyError(new Error("plain")), "plain");
+  const blockPage = Object.assign(
+    new Error("403 <html><head><title>Internet Security by Zscaler</title></head><body>…huge page…</body></html>"),
+    { status: 403 },
+  );
+  assert.equal(
+    friendlyError(blockPage),
+    'HTTP 403: the provider endpoint returned an HTML page instead of an API response — usually a proxy or firewall block page ("Internet Security by Zscaler").',
+  );
 }
 
 for (const dir of cleanup) rmSync(dir, { recursive: true, force: true });

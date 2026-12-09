@@ -181,20 +181,22 @@ export async function saveConfig(config: ScissorConfig): Promise<void> {
 }
 
 /** Merge env-var overrides on top of stored config (env wins). */
+/** Environment variable that supplies each provider's API key (overrides config.json). */
+export const PROVIDER_ENV_VARS: Record<ProviderId, string> = {
+  deepseek: "DEEPSEEK_API_KEY",
+  claude: "ANTHROPIC_API_KEY",
+  gpt: "OPENAI_API_KEY",
+  glm: "GLM_API_KEY",
+  nebius: "NEBIUS_API_KEY",
+};
+
 export function applyEnvOverrides(config: ScissorConfig): ScissorConfig {
   const merged: ScissorConfig = {
     ...config,
     providers: { ...config.providers },
   };
-  const envMap: Record<ProviderId, string> = {
-    deepseek: "DEEPSEEK_API_KEY",
-    claude: "ANTHROPIC_API_KEY",
-    gpt: "OPENAI_API_KEY",
-    glm: "GLM_API_KEY",
-    nebius: "NEBIUS_API_KEY",
-  };
   for (const id of PROVIDER_IDS) {
-    const envKey = process.env[envMap[id]];
+    const envKey = process.env[PROVIDER_ENV_VARS[id]];
     if (envKey && envKey.trim().length > 0) {
       merged.providers[id] = { ...merged.providers[id], apiKey: envKey.trim() };
     }

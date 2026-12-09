@@ -756,7 +756,18 @@ export function friendlyError(err: unknown): string {
     if (anyErr.status === 401) {
       return "Authentication failed (401): check your API key with `scissor config`.";
     }
-    return err.message;
+    if (/<html|<!doctype/i.test(err.message)) {
+      const title = /<title>([^<]*)<\/title>/i.exec(err.message)?.[1]?.trim();
+      return (
+        `${anyErr.status ? `HTTP ${anyErr.status}: ` : ""}the provider endpoint returned an HTML page instead of an API ` +
+        `response — usually a proxy or firewall block page${title ? ` ("${title}")` : ""}.`
+      );
+    }
+    // SDK network errors say only "Connection error."; the actionable part
+    // (ECONNRESET, a TLS certificate code) lives on the cause.
+    const cause = (err as { cause?: { code?: unknown; message?: unknown } }).cause;
+    const detail = typeof cause?.code === "string" ? cause.code : typeof cause?.message === "string" ? cause.message : "";
+    return detail && !err.message.includes(detail) ? `${err.message} (${detail})` : err.message;
   }
   return String(err);
 }

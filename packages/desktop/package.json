@@ -1,0 +1,27 @@
+{
+  "name": "@scissor/desktop",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Cross-platform desktop shell for scissor (Electron); drives the engine over `scissor serve --stdio`",
+  "type": "module",
+  "main": "dist/main/main.js",
+  "scripts": {
+    "build:desktop": "vite build && tsup",
+    "start": "electron .",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@scissor/core": "*"
+  },
+  "devDependencies": {
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "electron": "^45.6.2",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1",
+    "vite": "^8.4.2"
+  }
+}

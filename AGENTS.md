@@ -14,7 +14,14 @@ strict engine / UI split:
  terminal dependencies.**
 - `packages/cli` — terminal UI: commands, REPL/one-shot, rendering, approval
   prompts, session wiring, tracing + cost report, verification, the
-  self-iteration supervisor, and the eval/benchmark harness.
+  self-iteration supervisor, the eval/benchmark harness, and `serve --stdio`
+ (the engine over JSON-RPC; protocol types live in `core/src/protocol`).
+- `packages/desktop` — Electron app. Main process spawns one `serve --stdio`
+ per session; renderer is sandboxed React with no Node. Keep main-process
+ logic in Electron-free modules (`engine-host`, `session-manager`,
+ `key-store`, `shell-env`) and the renderer's logic in the pure `state.ts`
+ reducer, so `scripts/test-desktop.mts` covers them without Electron. Not part
+ of the pre-push build; typecheck + tests are.
 
 See the README "Architecture" section for diagrams.
 

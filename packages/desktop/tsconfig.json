@@ -1,0 +1,14 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "jsx": "react-jsx",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "types": ["node"],
+    "paths": {
+      "@scissor/core": ["../core/src/index.ts"],
+      "@scissor/core/protocol": ["../core/src/protocol/index.ts"]
+    }
+  },
+  "include": ["src/**/*", "vite.config.ts", "tsup.config.ts"]
+}

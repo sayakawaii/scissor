@@ -95,14 +95,18 @@ sub-agents, MCP tools, the eval harness, the benchmark — is documented below.
 ## Architecture
 
 scissor is a small npm-workspaces monorepo with a strict **engine / UI split**, so
-the core can later be reused by a GUI (e.g. Electron) without change:
+the same engine drives both the terminal and the desktop app:
 
 - `packages/core` — UI-agnostic engine: provider abstraction + router, the agent
   loop, tools, guardrails, prompt/retrieval, edit engine, MCP client, config and
   session store. Zero terminal dependencies.
 - `packages/cli` — terminal UI: command wiring, REPL / one-shot, rendering and
   approval prompts, session wiring, tracing + cost report, verification, the
-  self-iteration supervisor, and the eval/benchmark harness.
+  self-iteration supervisor, the eval/benchmark harness, and `scissor serve
+  --stdio` (the engine as a JSON-RPC server, protocol in `core/src/protocol`).
+- `packages/desktop` — Electron app (Windows/macOS). Each session is a separate
+  `serve --stdio` process; the main process routes approvals/questions/plans to
+  the React renderer, which has no Node access.
 
 ### Components
 
@@ -313,6 +317,21 @@ Voice mode (`/voice`) lets you talk to scissor: it transcribes your speech into
 the prompt and can read replies aloud (e.g. scissor as a mock interviewer). The
 default engine is local Windows speech (offline, no API key). See
 [docs/voice.md](docs/voice.md).
+
+### Desktop app (preview)
+
+```bash
+npm run desktop     # builds core/cli + the app, then launches it
+```
+
+Open a folder (or resume a saved session) and chat; file changes show as diffs
+with Approve / Always / Reject, and Stop cancels a run. API keys can be stored
+in Settings (encrypted with the OS keychain); keys in `~/.scissor/config.json`
+keep working. The engine trusts the OS certificate store, so corporate
+TLS-inspecting proxies work. `npm install` may skip Electron's binary download
+(npm's `allow-scripts`); run `node node_modules/electron/install.js` if
+`electron` reports a missing binary. `scripts/smoke-desktop.mts [--fake-engine]`
+drives the real UI over the DevTools protocol and saves screenshots.
 
 ## Codebase retrieval
 
