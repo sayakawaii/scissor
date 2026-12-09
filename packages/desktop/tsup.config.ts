@@ -1,4 +1,5 @@
 import { defineConfig } from "tsup";
+import { engineBundle, requireShim } from "./engine-bundle.js";
 
 export default defineConfig([
   {
@@ -9,7 +10,11 @@ export default defineConfig([
     target: "node20",
     sourcemap: true,
     clean: true,
-    external: ["electron", "@scissor/core", "@scissor/core/protocol", "@scissor/cli/insights", "@scissor/cli/host"],
+    // Inline the engine libraries too: the packaged app ships no node_modules.
+    external: ["electron"],
+    noExternal: [/^(?!electron$).*/],
+    splitting: false,
+    banner: { js: requireShim },
   },
   {
     // Sandboxed preload scripts must be CommonJS.
@@ -23,4 +28,5 @@ export default defineConfig([
     clean: true,
     external: ["electron"],
   },
+  engineBundle(),
 ]);

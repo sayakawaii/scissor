@@ -1,0 +1,37 @@
+# Builds the unsigned desktop installers: an NSIS setup .exe on Windows and
+# arm64 + x64 .dmg files on macOS (ad-hoc signed; see electron-builder.config.cjs).
+# Run it from the Actions tab, or push a v* tag.
+name: desktop
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - name: Packaging test (engine bundle runs alone, config matches main)
+        run: node --import tsx scripts/test-desktop-p4.mts
+      - run: npm run dist:desktop
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: scissor-${{ runner.os }}
+          path: |
+            packages/desktop/release/*.exe
+            packages/desktop/release/*.dmg
+          if-no-files-found: error

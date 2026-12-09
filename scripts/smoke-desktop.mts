@@ -7,7 +7,7 @@
  * configured provider key; the prompt's outcome (answer or error) is shown,
  * not asserted, since it depends on the network.
  *
- * Run: node --import tsx scripts/smoke-desktop.mts
+ * Run: node --import tsx scripts/smoke-desktop.mts [--fake-engine] [--proxy=URL] [--app=EXE]
  */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -20,7 +20,12 @@ const PORT = 9333;
 // --fake-engine: run against scripts/fixtures/fake-engine.mjs, which asks for
 // approval on every prompt, to exercise the approval panel without a model.
 const fakeEngine = process.argv.includes("--fake-engine");
+// --proxy=http://host:port: route the run through Settings → Network (restored afterwards).
+const smokeProxy = process.argv.find((a) => a.startsWith("--proxy="))?.slice("--proxy=".length);
+let restoreProxy: (() => Promise<unknown>) | undefined;
 const electron = path.resolve("node_modules/electron/dist", process.platform === "win32" ? "electron.exe" : "electron");
+// --app=<executable>: drive a packaged build (e.g. release/win-unpacked/scissor.exe) instead of the repo.
+const packagedApp = process.argv.find((a) => a.startsWith("--app="))?.slice("--app=".length);
 const outDir = mkdtempSync(path.join(tmpdir(), "scissor-smoke-"));
 const workspace = mkdtempSync(path.join(tmpdir(), "scissor-smoke-ws-"));
 writeFileSync(path.join(workspace, "hello.txt"), "hi\n");
@@ -64,7 +69,10 @@ await saveSession({
   ],
 });
 
-const app = spawn(electron, [path.resolve("packages/desktop"), `--remote-debugging-port=${PORT}`], {
+const launch = packagedApp
+  ? { command: path.resolve(packagedApp), args: [`--remote-debugging-port=${PORT}`] }
+  : { command: electron, args: [path.resolve("packages/desktop"), `--remote-debugging-port=${PORT}`] };
+const app = spawn(launch.command, launch.args, {
   stdio: ["ignore", "inherit", "inherit"],
   env: {
     ...process.env,
@@ -127,6 +135,11 @@ try {
   };
 
   await waitFor(`document.querySelector(".welcome") !== null`, "welcome screen");
+  if (smokeProxy) {
+    const previous = String(await evaluate(`window.scissor.getAppSettings().then(s => s.proxy ?? "")`));
+    restoreProxy = () => evaluate(`window.scissor.setAppSettings({ proxy: ${JSON.stringify(previous)} }).then(() => 1)`);
+    await evaluate(`window.scissor.setAppSettings({ proxy: ${JSON.stringify(smokeProxy)} }).then(() => 1)`);
+  }
   assert.equal(await evaluate(`typeof window.scissor?.startSession`), "function", "bridge exposed");
   assert.equal(await evaluate(`typeof window.require`), "undefined", "no Node in the renderer");
   await waitFor(`[...document.querySelectorAll(".history-item")].some(b => b.textContent.includes("desktop smoke"))`, "seeded session in history");
@@ -202,6 +215,7 @@ try {
   await waitFor(`document.querySelector(".welcome") !== null`, "tab closed by shortcut");
   console.log("smoke-desktop: UI checks passed");
 } finally {
+  await restoreProxy?.().catch(() => {});
   ws?.close();
   app.kill();
   await sleep(1000);

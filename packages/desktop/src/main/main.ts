@@ -1,4 +1,3 @@
-import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
@@ -38,6 +37,7 @@ import { McpAdmin } from "./mcp-admin.js";
 import { applyProxyEnv, chromiumProxyRules, SettingsStore, snapshotProxyEnv } from "./app-settings.js";
 import { allowPermission } from "./permissions.js";
 import { SelfEditController, selfEditRepo } from "./self-edit.js";
+import { resolveEngineEntry } from "./engine-path.js";
 import { SessionManager } from "./session-manager.js";
 import { resolveLoginPath } from "./shell-env.js";
 import { VoiceService } from "./voice-service.js";
@@ -62,12 +62,12 @@ async function applySettings(s: AppSettings): Promise<void> {
  * at a different build (e.g. a source checkout under development).
  */
 function engineEntry(): string {
-  const override = process.env.SCISSOR_ENGINE_ENTRY;
-  const entry = override ? path.resolve(override) : path.resolve(appRoot, "../cli/dist/index.js");
-  if (!existsSync(entry)) {
-    throw new Error(`scissor engine not found at ${entry}. Run \`npm run build\` at the repo root first.`);
-  }
-  return entry;
+  return resolveEngineEntry({
+    override: process.env.SCISSOR_ENGINE_ENTRY,
+    isPackaged: app.isPackaged,
+    resourcesPath: process.resourcesPath,
+    appRoot,
+  });
 }
 
 /** Electron's Node running the scissor CLI; callers append the subcommand. */
@@ -76,7 +76,9 @@ async function cliSpec(): Promise<EngineSpawnSpec> {
     command: process.execPath,
     // Trust the OS certificate store like the app's own Chromium does, so a
     // corporate TLS-inspecting proxy's root CA works without NODE_EXTRA_CA_CERTS.
-    args: ["--use-system-ca", engineEntry()],
+    // DEP0040: the bundled engine inlines a dependency that requires the
+    // built-in punycode, which Node only warns about outside node_modules.
+    args: ["--use-system-ca", "--disable-warning=DEP0040", engineEntry()],
     env: { ...process.env, ...(await keys.engineEnv()), ELECTRON_RUN_AS_NODE: "1" },
   };
 }

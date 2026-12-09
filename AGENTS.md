@@ -27,7 +27,11 @@ strict engine / UI split:
  `@scissor/cli/insights`; the self-edit supervisor and voice providers through
  `@scissor/cli/host`.
  Secrets (API keys, MCP env values) never cross into the renderer. Not part of
- the pre-push build; typecheck + tests are.
+ the pre-push build; typecheck + tests are. Packaging (`npm run dist:desktop`,
+ CI in `.github/workflows/desktop.yml`) ships no node_modules: main inlines its
+ deps and the engine is one bundle (`engine-bundle.ts`) in `resources/engine`,
+ located by `engine-path`. A new runtime dependency must stay bundleable;
+ `test-desktop-p4` fails if the bundle imports anything but Node built-ins.
 
 See the README "Architecture" section for diagrams.
 

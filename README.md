@@ -331,7 +331,25 @@ keep working. The engine trusts the OS certificate store, so corporate
 TLS-inspecting proxies work. `npm install` may skip Electron's binary download
 (npm's `allow-scripts`); run `node node_modules/electron/install.js` if
 `electron` reports a missing binary. `scripts/smoke-desktop.mts [--fake-engine]`
-drives the real UI over the DevTools protocol and saves screenshots.
+drives the real UI over the DevTools protocol and saves screenshots
+(`--proxy=URL` routes it through Settings → Network, `--app=EXE` drives a
+packaged build).
+
+**Installers.** `npm run dist:desktop` builds an installer for the current OS
+into `packages/desktop/release/`. The Windows build is an NSIS setup `.exe`.
+For macOS, run the `desktop` GitHub Actions workflow (Actions tab, or push a
+`v*` tag); it builds a Windows installer plus arm64 and x64 `.dmg` files as
+artifacts. Builds are unsigned and don't auto-update:
+
+- **Windows.** SmartScreen warns on first run; choose *More info → Run anyway*.
+- **macOS.** The app has only an ad-hoc signature. Right-click → *Open* the first
+  time, or run `xattr -dr com.apple.quarantine /Applications/scissor.app`.
+
+The installed app needs no Node: the engine runs on Electron's built-in Node
+from a single bundled file. Your config, keys, sessions, and traces stay in
+`~/.scissor`, shared with the CLI. Commands the agent runs, such as `npm test`,
+still use the tools on your `PATH`. Self-edit is only offered when running from
+a source checkout.
 
 Beyond chat, the sidebar has:
 
@@ -358,6 +376,8 @@ Beyond chat, the sidebar has:
   new code and resumes in the same tab. If it fails, the repo rolls back to the
   last good checkpoint and the agent is told why. Only the engine reloads: a
   change to the desktop app itself takes effect after you restart the app.
+  `scripts/smoke-self-edit.mts` runs this loop against a real model, using a
+  throwaway repo.
 
 **Voice.** The mic button in the composer dictates into the input. On Windows it
 uses the offline System.Speech recognizer. Elsewhere, or when you pick it in

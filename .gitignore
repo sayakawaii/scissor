@@ -30,3 +30,6 @@ npm-debug.log*
 Thumbs.db
 .vscode/
 .idea/
+
+# desktop installers (electron-builder)
+release/
