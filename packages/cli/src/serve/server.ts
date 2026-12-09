@@ -89,6 +89,7 @@ export const defaultSessionFactory: SessionFactory = async (params, log) => {
     mcp: params.mcp !== false,
     router: params.router,
     trace: params.trace,
+    selfEdit: params.selfEdit,
     log,
   });
   return {
@@ -207,6 +208,7 @@ async function parseCreateParams(params: unknown): Promise<SessionCreateParams> 
     mcp: optBool(p, "mcp"),
     router: optBool(p, "router"),
     trace: optBool(p, "trace"),
+    selfEdit: optBool(p, "selfEdit"),
   };
 }
 

@@ -919,7 +919,9 @@ export class Agent {
       return this.runSubagentsParallel(tasks, callbacks, signal);
     }
 
-    if (call.name === "restart_self") {
+    // Only a self-edit session offers restart_self; a hallucinated call elsewhere
+    // must not end the run as if a supervisor were waiting to reload it.
+    if (call.name === "restart_self" && this.toolMap.has("restart_self")) {
       const reason = String(call.arguments.reason ?? "self-update");
       this.pendingRestart = { reason };
       return {

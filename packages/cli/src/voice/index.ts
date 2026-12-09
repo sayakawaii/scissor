@@ -11,8 +11,10 @@ import type { VoiceConfig, VoiceProviderId } from "@scissor/core";
 import type { ListenOptions, SttProvider, SttResult, TtsProvider, VoiceEngine } from "./types.js";
 import { WindowsSttProvider, WindowsTtsProvider } from "./win-speech.js";
 import { WindowsStreamingSttProvider } from "./win-host.js";
+import { MacSayTtsProvider } from "./mac-say.js";
 
 export * from "./types.js";
+export { MacSayTtsProvider, parseSayVoices, voiceForLocale } from "./mac-say.js";
 
 /**
  * Try a fast engine, fall back to a simpler one the first time it fails.
@@ -135,10 +137,13 @@ function pickStt(choice: VoiceProviderId, platform: string): SttProvider {
 }
 
 function pickTts(choice: VoiceProviderId, platform: string): TtsProvider | undefined {
-  const resolved = choice === "auto" ? (platform === "win32" ? "windows" : "none") : choice;
+  const resolved =
+    choice === "auto" ? (platform === "win32" ? "windows" : platform === "darwin" ? "say" : "none") : choice;
   switch (resolved) {
     case "windows":
       return new WindowsTtsProvider();
+    case "say":
+      return new MacSayTtsProvider(platform);
     case "openai":
       return new UnavailableTts("openai", NOT_IMPLEMENTED);
     case "none":

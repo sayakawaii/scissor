@@ -9,7 +9,7 @@ export default defineConfig([
     target: "node20",
     sourcemap: true,
     clean: true,
-    external: ["electron", "@scissor/core", "@scissor/core/protocol", "@scissor/cli/insights"],
+    external: ["electron", "@scissor/core", "@scissor/core/protocol", "@scissor/cli/insights", "@scissor/cli/host"],
   },
   {
     // Sandboxed preload scripts must be CommonJS.

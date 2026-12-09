@@ -34,13 +34,43 @@ interface PendingPrompt {
 export class SessionManager {
   private readonly engines = new Map<string, EngineHost>();
   private readonly prompts = new Map<string, PendingPrompt>();
+  /** Hosts stopped on purpose whose exit must not reach the renderer. */
+  private readonly detached = new Set<EngineHost>();
 
   constructor(private readonly opts: SessionManagerOptions) {}
 
   async start(options: StartSessionOptions): Promise<EngineHandle> {
-    const engineId = randomUUID();
+    return this.launch(randomUUID(), options);
+  }
+
+  /**
+   * Stop a session's engine without telling the renderer it ended: the tab
+   * stays open for `relaunch` (a self-update swaps the process underneath it).
+   * The engine persists the session on the way down, as with `stop`.
+   */
+  async detach(engineId: string): Promise<void> {
+    const host = this.engines.get(engineId);
+    if (!host) return;
+    this.detached.add(host);
+    this.engines.delete(engineId);
+    await host.stop();
+  }
+
+  /** Start a new engine under an existing tab's id (after `detach`). */
+  async relaunch(engineId: string, options: StartSessionOptions): Promise<EngineHandle> {
+    if (this.engines.has(engineId)) throw new Error("session is still running");
+    try {
+      return await this.launch(engineId, options);
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      this.opts.send({ engineId, kind: "exit", code: null, reason: `restart failed: ${reason}` });
+      throw err;
+    }
+  }
+
+  private async launch(engineId: string, options: StartSessionOptions): Promise<EngineHandle> {
     const send = (u: DistributiveOmit<EngineUpdate, "engineId">) => this.opts.send({ engineId, ...u });
-    const host = await EngineHost.start(await this.opts.spawnSpec(), {
+    const host: EngineHost = await EngineHost.start(await this.opts.spawnSpec(), {
       onEvent: (event) => send({ kind: "event", event }),
       onLog: (level, message) => send({ kind: "log", level, message }),
       onPrompt: (prompt, signal) =>
@@ -59,7 +89,8 @@ export class SessionManager {
           send({ kind: "prompt", promptId, prompt });
         }),
       onExit: (code, reason) => {
-        this.engines.delete(engineId);
+        if (this.detached.delete(host)) return;
+        if (this.engines.get(engineId) === host) this.engines.delete(engineId);
         this.rejectPrompts((p) => p.engineId === engineId, "engine exited");
         send({ kind: "exit", code, ...(reason ? { reason } : {}) });
       },
@@ -73,11 +104,13 @@ export class SessionManager {
         ...(options.provider ? { provider: options.provider } : {}),
         ...(options.model ? { model: options.model } : {}),
         ...(options.trace !== undefined ? { trace: options.trace } : {}),
+        ...(options.selfEdit ? { selfEdit: true } : {}),
       });
       return { engineId, info };
     } catch (err) {
-      await host.stop();
+      this.detached.add(host);
       this.engines.delete(engineId);
+      await host.stop();
       throw err;
     }
   }

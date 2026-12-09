@@ -1,7 +1,7 @@
 import { defineConfig } from "tsup";
 
 export default defineConfig({
-  entry: ["src/index.ts", "src/insights.ts"],
+  entry: ["src/index.ts", "src/insights.ts", "src/host.ts"],
   format: ["esm"],
   clean: true,
   sourcemap: true,

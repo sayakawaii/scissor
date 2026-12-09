@@ -380,8 +380,14 @@ const scratch = mkdtempSync(path.join(tmpdir(), "scissor-desktop-pages-"));
   assert.equal(http.url, "https://x/mcp");
   assert.equal(http.command, undefined);
 
-  assert.deepEqual(parsePrefs(null), { approvalPolicy: "plan-gate", trace: true, notifications: true }, "defaults on");
-  assert.deepEqual(parsePrefs('{"approvalPolicy":"auto","trace":false}'), { approvalPolicy: "auto", trace: false, notifications: true });
+  const voiceDefaults = { voiceStt: "auto", voiceLocale: "", speakReplies: false, voiceAutoSend: false };
+  assert.deepEqual(parsePrefs(null), { approvalPolicy: "plan-gate", trace: true, notifications: true, ...voiceDefaults }, "defaults on");
+  assert.deepEqual(parsePrefs('{"approvalPolicy":"auto","trace":false}'), {
+    approvalPolicy: "auto",
+    trace: false,
+    notifications: true,
+    ...voiceDefaults,
+  });
   assert.deepEqual(parsePrefs("not json"), parsePrefs(null));
   assert.deepEqual(parsePrefs('{"approvalPolicy":"yolo"}').approvalPolicy, "plan-gate");
 }

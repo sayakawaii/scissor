@@ -8,6 +8,7 @@
   },
   "exports": {
     "./insights": "./dist/insights.js",
+    "./host": "./dist/host.js",
     "./package.json": "./package.json"
   },
   "files": ["dist"],

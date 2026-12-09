@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
-import type { HostPromptReply, SessionSummary, StartSessionOptions } from "../shared/bridge.js";
+import type { AppInfo, EngineHandle, HostPromptReply, SessionSummary, StartSessionOptions, VoiceStatus } from "../shared/bridge.js";
 import { ChatView } from "./components/ChatView.js";
 import { Composer } from "./components/Composer.js";
 import { ConfirmDialog, type ConfirmChoice } from "./components/ConfirmDialog.js";
@@ -12,6 +12,7 @@ import { SidePanel } from "./components/SidePanel.js";
 import { Sidebar } from "./components/Sidebar.js";
 import { UsagePage } from "./components/UsagePage.js";
 import { baseName } from "./format.js";
+import { effectiveStt } from "./voice.js";
 import {
   cleanIpcError,
   initialAppState,
@@ -42,6 +43,14 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [confirm, setConfirm] = useState<Confirm | null>(null);
   const [prefs, setPrefs] = useState<Preferences>(loadPrefs);
+  const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
+  const [voiceStatus, setVoiceStatus] = useState<VoiceStatus | null>(null);
+  const [speaking, setSpeaking] = useState(false);
+  const refreshVoice = useCallback(() => void api.voiceStatus().then(setVoiceStatus, () => setVoiceStatus(null)), []);
+  useEffect(() => {
+    void api.appInfo().then(setAppInfo, () => {});
+    refreshVoice();
+  }, [refreshVoice]);
 
   const act = useCallback(
     (engineId: string, action: Action) => dispatch({ type: "session", engineId, action }),
@@ -63,6 +72,8 @@ export function App() {
           return act(u.engineId, { type: "prompt_done", promptId: u.promptId });
         case "exit":
           return act(u.engineId, { type: "exit", code: u.code, ...(u.reason ? { reason: u.reason } : {}) });
+        case "selfUpdate":
+          return act(u.engineId, { type: "self_update", update: u.update });
       }
     });
     const offEval = api.onEvalUpdate((u) => {
@@ -87,12 +98,12 @@ export function App() {
     void api.setNotifications(prefs.notifications);
   }, [prefs.notifications]);
 
-  const start = async (opts: StartSessionOptions) => {
+  const start = async (opts: StartSessionOptions, launch?: () => Promise<EngineHandle>, selfEdit = false) => {
     setStarting(true);
     setStartError(null);
     try {
-      const { engineId, info } = await api.startSession({ ...opts, trace: prefs.trace });
-      dispatch({ type: "open", engineId, info });
+      const { engineId, info } = await (launch ? launch() : api.startSession({ ...opts, trace: prefs.trace }));
+      dispatch({ type: "open", engineId, info, selfEdit });
       if (info.resumed) {
         const [messages, state] = await Promise.all([api.transcript(engineId), api.state(engineId)]);
         act(engineId, { type: "transcript", messages });
@@ -133,11 +144,30 @@ export function App() {
     });
   };
 
+  const startSelfEdit = () => {
+    const existing = app.order.find((id) => app.views[id]?.selfEdit && !app.views[id]?.ended);
+    if (existing) return dispatch({ type: "activate", engineId: existing });
+    void start(
+      { workspaceRoot: appInfo?.selfEditRepo ?? "" },
+      () => api.startSelfEdit({ approvalPolicy: prefs.approvalPolicy, trace: prefs.trace }),
+      true,
+    );
+  };
+
+  const speak = (text: string) => {
+    setSpeaking(true);
+    void api
+      .voiceSpeak(text, prefs.voiceLocale || undefined)
+      .catch(() => {})
+      .finally(() => setSpeaking(false));
+  };
+
   const send = async (engineId: string, text: string) => {
     act(engineId, { type: "user", text });
     try {
       const result = await api.run(engineId, text);
       act(engineId, { type: "run_end", result });
+      if (prefs.speakReplies && !result.aborted && result.finalText.trim()) speak(result.finalText);
     } catch (err) {
       act(engineId, { type: "run_error", message: cleanIpcError(err) });
     }
@@ -217,9 +247,14 @@ export function App() {
         <span className="muted">
           {view.info.provider} · {view.info.model}
         </span>
+        {view.selfEdit && (
+          <span className="selfedit-badge" title="This agent may edit scissor itself; reloads are verified and rolled back on failure.">
+            self-edit · gen {view.info.generation}
+          </span>
+        )}
         <span className="spacer" />
         <button
-          disabled={view.running || view.ended}
+          disabled={view.running || view.ended || view.selfUpdating}
           onClick={() =>
             void api
               .compact(view.engineId)
@@ -232,7 +267,7 @@ export function App() {
           Compact
         </button>
         <button
-          disabled={view.running || view.ended}
+          disabled={view.running || view.ended || view.selfUpdating}
           onClick={() =>
             void api.reset(view.engineId).then(() =>
               act(view.engineId, { type: "notice", tone: "info", text: "Conversation reset." }),
@@ -255,7 +290,16 @@ export function App() {
           <Composer
             key={view.engineId}
             running={view.running}
-            disabled={view.ended}
+            disabled={view.ended || view.selfUpdating}
+            {...(view.selfUpdating ? { disabledHint: "Verifying and reloading scissor…" } : {})}
+            voice={{
+              choice: effectiveStt(prefs.voiceStt, voiceStatus),
+              locale: prefs.voiceLocale,
+              autoSend: prefs.voiceAutoSend,
+              speaking,
+              onStopSpeaking: () => void api.voiceStopSpeaking(),
+              onError: (message) => act(view.engineId, { type: "notice", tone: "warn", text: `Voice: ${message}` }),
+            }}
             onSend={(t) => void send(view.engineId, t)}
             onStop={() => void api.cancel(view.engineId).catch(() => {})}
           />
@@ -285,7 +329,9 @@ export function App() {
         busy={starting}
         evalRunning={evalState.running}
         modKey={modKey}
+        {...(appInfo?.selfEditRepo ? { selfEditRepo: appInfo.selfEditRepo } : {})}
         onNew={() => void openFolder()}
+        onSelfEdit={startSelfEdit}
         onResume={(s) => void start({ workspaceRoot: s.workspaceRoot, resume: s.id })}
         onActivate={(id) => dispatch({ type: "activate", engineId: id })}
         onClose={requestClose}
@@ -319,11 +365,16 @@ export function App() {
       {settingsOpen && (
         <Settings
           prefs={prefs}
+          appInfo={appInfo}
+          voiceStatus={voiceStatus}
           onPrefs={(p) => {
             setPrefs(p);
             savePrefs(p);
           }}
-          onClose={() => setSettingsOpen(false)}
+          onClose={() => {
+            setSettingsOpen(false);
+            refreshVoice();
+          }}
         />
       )}
       {confirm && <ConfirmDialog {...confirm} onCancel={() => setConfirm(null)} />}

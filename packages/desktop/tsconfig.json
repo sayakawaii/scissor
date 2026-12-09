@@ -8,7 +8,8 @@
     "paths": {
       "@scissor/core": ["../core/src/index.ts"],
       "@scissor/core/protocol": ["../core/src/protocol/index.ts"],
-      "@scissor/cli/insights": ["../cli/src/insights.ts"]
+      "@scissor/cli/insights": ["../cli/src/insights.ts"],
+      "@scissor/cli/host": ["../cli/src/host.ts"]
     }
   },
   "include": ["src/**/*", "vite.config.ts", "tsup.config.ts"]

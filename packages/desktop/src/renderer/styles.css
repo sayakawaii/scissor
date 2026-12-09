@@ -241,3 +241,16 @@ textarea { resize: vertical; width: 100%; }
 .mcp-test { margin-top: 6px; }
 .tool-list { margin: 4px 0; padding-left: 18px; font-size: 12px; }
 .mcp-editor { background: var(--panel); border: 1px solid var(--accent); border-radius: 10px; padding: 4px 16px 12px; margin: 10px 0; }
+
+/* Voice + self-edit */
+.composer-actions { display: flex; gap: 6px; align-items: center; }
+.voice { display: flex; align-items: center; gap: 6px; position: relative; }
+.voice-partial {
+  position: absolute; bottom: 42px; right: 0; max-width: 360px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; padding: 4px 10px; color: var(--muted); font-size: 12px;
+}
+.mic { min-width: 38px; }
+.mic-active { border-color: var(--err); color: var(--err); animation: pulse 1.2s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: 0.55; } }
+.selfedit-badge { color: var(--warn); border: 1px solid var(--warn); border-radius: 6px; padding: 0 6px; font-size: 11px; }
+.self-edit-btn { margin-top: 6px; }

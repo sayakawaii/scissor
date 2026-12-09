@@ -52,6 +52,18 @@ export const IPC = {
   EvalHistory: "scissor:evalHistory",
   EvalUpdate: "scissor:evalUpdate",
   SetNotifications: "scissor:setNotifications",
+  AppInfo: "scissor:appInfo",
+  StartSelfEdit: "scissor:startSelfEdit",
+  GetAppSettings: "scissor:getAppSettings",
+  SetAppSettings: "scissor:setAppSettings",
+  VoiceStatus: "scissor:voiceStatus",
+  VoiceListen: "scissor:voiceListen",
+  VoiceCancel: "scissor:voiceCancel",
+  VoicePartial: "scissor:voicePartial",
+  VoiceTranscribe: "scissor:voiceTranscribe",
+  VoiceSpeak: "scissor:voiceSpeak",
+  VoiceStopSpeaking: "scissor:voiceStopSpeaking",
+  VoiceMicAccess: "scissor:voiceMicAccess",
   /** Main asks the renderer to show a session (e.g. a notification was clicked). */
   Focus: "scissor:focus",
 } as const;
@@ -65,6 +77,8 @@ export interface StartSessionOptions {
   model?: string;
   /** Write a JSONL trace to ~/.scissor/traces (feeds the usage page). */
   trace?: boolean;
+  /** Set by main for self-edit sessions only; the renderer can't request it. */
+  selfEdit?: boolean;
 }
 
 export interface EngineHandle {
@@ -88,7 +102,23 @@ export type EngineUpdate =
   /** The engine withdrew the prompt (run cancelled); drop it from the UI. */
   | { engineId: string; kind: "promptWithdrawn"; promptId: string }
   /** The engine process ended; `reason` carries stderr context on a crash. */
-  | { engineId: string; kind: "exit"; code: number | null; reason?: string };
+  | { engineId: string; kind: "exit"; code: number | null; reason?: string }
+  /** Progress of a self-edit session's verify-and-reload cycle. */
+  | { engineId: string; kind: "selfUpdate"; update: SelfUpdate };
+
+/**
+ * One step of a self-update: the agent asked to restart, the new build is
+ * being verified, then it either passed or was rolled back, and the engine
+ * came back (`restarted`, with the resumed session's info) or couldn't.
+ */
+export type SelfUpdate =
+  | { phase: "restarting"; generation: number; reason: string }
+  | { phase: "verifying"; generation: number }
+  | { phase: "verified"; generation: number; detail: string }
+  | { phase: "rolledBack"; generation: number; step: string; detail: string }
+  | { phase: "restarted"; generation: number; info: SessionInfo }
+  | { phase: "log"; message: string }
+  | { phase: "error"; message: string };
 
 /** `Omit` applied to each member of a union separately. */
 export type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
@@ -115,6 +145,31 @@ export interface KeyStoreStatus {
   /** False when the OS offers no encryption (e.g. Linux without a keyring); storing is refused. */
   encryptionAvailable: boolean;
   providers: ProviderKeyStatus[];
+}
+
+/** Settings owned by the main process (they shape child-process environments). */
+export interface AppSettings {
+  /** HTTP(S) CONNECT proxy for engines, evals and voice, e.g. a local SSH tunnel. */
+  proxy?: string;
+  /** Run the eval suite in the self-update gate (needs a reachable model). */
+  selfEditEval: boolean;
+}
+
+export interface AppInfo {
+  platform: string;
+  /** The scissor checkout this app runs from, when self-edit is possible. */
+  selfEditRepo?: string;
+}
+
+export interface VoiceStatus {
+  /** The OS recognizer (Windows System.Speech) can run here. */
+  systemStt: boolean;
+  systemSttReason?: string;
+  /** An OpenAI key is available for Whisper transcription. */
+  whisper: boolean;
+  /** Replies can be spoken (Windows SAPI or macOS `say`). */
+  tts: boolean;
+  ttsName?: string;
 }
 
 export interface UsageData {
@@ -235,4 +290,22 @@ export interface ScissorBridge {
   onEvalUpdate(listener: (update: EvalUpdate) => void): () => void;
   /** Main asks to bring a session or page forward (a notification was clicked). */
   onFocus(listener: (target: FocusTarget) => void): () => void;
+
+  appInfo(): Promise<AppInfo>;
+  /** Start a self-edit session on the scissor checkout (source mode only). */
+  startSelfEdit(opts: Pick<StartSessionOptions, "approvalPolicy" | "provider" | "model" | "trace">): Promise<EngineHandle>;
+  getAppSettings(): Promise<AppSettings>;
+  setAppSettings(patch: Partial<AppSettings>): Promise<AppSettings>;
+
+  voiceStatus(): Promise<VoiceStatus>;
+  /** Listen for one utterance with the OS recognizer; "" if nothing was heard or it was cancelled. */
+  voiceListen(opts: { locale?: string }): Promise<string>;
+  voiceCancel(): Promise<void>;
+  onVoicePartial(listener: (text: string) => void): () => void;
+  /** Transcribe recorded audio with Whisper. */
+  voiceTranscribe(audio: ArrayBuffer, mime: string, locale?: string): Promise<string>;
+  voiceSpeak(text: string, locale?: string): Promise<void>;
+  voiceStopSpeaking(): Promise<void>;
+  /** Ask the OS for microphone access (macOS prompts once); true when granted. */
+  voiceMicAccess(): Promise<boolean>;
 }

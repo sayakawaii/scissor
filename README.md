@@ -350,6 +350,28 @@ Beyond chat, the sidebar has:
 - **MCP.** Add, edit, enable, or remove servers in `mcp.json`, and test a
   connection to list its tools. Environment values stay in the main process: the
   page shows variable names only, and a blank field keeps the stored value.
+- **Self-edit scissor.** Shown when the app runs from a source checkout (not a
+  packaged build). The agent works on the scissor repo itself with
+  `restart_self` enabled. A reload request checkpoints the changes, then
+  type-checks and builds them. The eval suite also runs unless you turn it off
+  in Settings → Self-edit. If verification passes, the engine restarts on the
+  new code and resumes in the same tab. If it fails, the repo rolls back to the
+  last good checkpoint and the agent is told why. Only the engine reloads: a
+  change to the desktop app itself takes effect after you restart the app.
+
+**Voice.** The mic button in the composer dictates into the input. On Windows it
+uses the offline System.Speech recognizer. Elsewhere, or when you pick it in
+Settings → Voice, it records audio and sends it to OpenAI Whisper, which needs
+the `gpt` key. Settings → Voice can also read each finished reply aloud
+(System.Speech on Windows, `say` on macOS) and send dictation as soon as it's
+recognized. The app only grants microphone access, and only to its own page.
+
+**Network proxy.** Settings → Network takes an HTTP proxy (`http://host:port`)
+for engines, evals, the self-update check, and Whisper. Use it when a provider
+is only reachable through another machine, for example through an SSH tunnel
+that exposes a local HTTP CONNECT proxy on `127.0.0.1:8899`. The proxy applies
+to sessions started after you save it; clearing it restores the environment
+the app started with.
 
 Shortcuts use Ctrl on Windows and ⌘ on macOS: +O opens a folder, +1…9 switches
 tabs, +W closes a tab, +Shift+S/U/E/M switches page, and +, opens Settings. The

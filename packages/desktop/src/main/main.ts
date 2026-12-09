@@ -5,14 +5,18 @@ import {
   app,
   BrowserWindow,
   dialog,
+  session as electronSession,
   ipcMain,
   Menu,
+  net,
   Notification,
   safeStorage,
   shell,
+  systemPreferences,
   type MenuItemConstructorOptions,
 } from "electron";
-import { getConfigDir, listSessions, type ProviderId } from "@scissor/core";
+import { getConfigDir, getSessionPath, listSessions, loadConfig, resolveBaseURL, type ProviderId } from "@scissor/core";
+import { resolveVoiceEngine, runSupervisor, speakableText, verifyBuild, verifySelfUpdate } from "@scissor/cli/host";
 import { dailyUsage, experienceReportFromDir, summarizeTraces, traceReport } from "@scissor/cli/insights";
 import {
   IPC,
@@ -20,6 +24,7 @@ import {
   type EvalRunOptions,
   type FocusTarget,
   type HostPromptReply,
+  type AppSettings,
   type McpServerDraft,
   type SessionSummary,
   type StartSessionOptions,
@@ -30,14 +35,26 @@ import type { EngineSpawnSpec } from "./engine-host.js";
 import { EvalRunner } from "./eval-runner.js";
 import { KeyStore } from "./key-store.js";
 import { McpAdmin } from "./mcp-admin.js";
+import { applyProxyEnv, chromiumProxyRules, SettingsStore, snapshotProxyEnv } from "./app-settings.js";
+import { allowPermission } from "./permissions.js";
+import { SelfEditController, selfEditRepo } from "./self-edit.js";
 import { SessionManager } from "./session-manager.js";
 import { resolveLoginPath } from "./shell-env.js";
+import { VoiceService } from "./voice-service.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const appRoot = path.resolve(here, "../..");
 
 let window: BrowserWindow | null = null;
 const keys = new KeyStore(path.join(app.getPath("userData"), "keys.json"), safeStorage);
+const settings = new SettingsStore(path.join(app.getPath("userData"), "settings.json"));
+const startupProxyEnv = snapshotProxyEnv(process.env);
+
+/** Route every child process (and Chromium, for Whisper) through the configured proxy. */
+async function applySettings(s: AppSettings): Promise<void> {
+  applyProxyEnv(process.env, s.proxy, startupProxyEnv);
+  if (app.isReady()) await electronSession.defaultSession.setProxy(chromiumProxyRules(s.proxy));
+}
 
 /**
  * The engine is the scissor CLI (`serve --stdio`), run by Electron's own
@@ -89,12 +106,58 @@ function attention(target: FocusTarget, notice: Notice): void {
   n.show();
 }
 
-const sessions = new SessionManager({
-  spawnSpec,
-  send: (update: EngineUpdate) => {
-    if (window && !window.isDestroyed()) window.webContents.send(IPC.Update, update);
-    if (update.kind === "prompt") attention({ kind: "session", engineId: update.engineId }, promptNotice(update.prompt, labels.get(update.engineId) ?? "scissor"));
-    if (update.kind === "exit") labels.delete(update.engineId);
+function sendUpdate(update: EngineUpdate): void {
+  if (window && !window.isDestroyed()) window.webContents.send(IPC.Update, update);
+  const target: FocusTarget = { kind: "session", engineId: update.engineId };
+  const label = labels.get(update.engineId) ?? "scissor";
+  if (update.kind === "prompt") attention(target, promptNotice(update.prompt, label));
+  if (update.kind === "exit") {
+    labels.delete(update.engineId);
+    selfEdit?.onClosed(update.engineId);
+  }
+  if (update.kind === "selfUpdate") {
+    const u = update.update;
+    if (u.phase === "restarted") attention(target, { title: `${label}: reloaded`, body: `Now on generation ${u.generation}.` });
+    if (u.phase === "rolledBack") attention(target, { title: `${label}: self-update rolled back`, body: `Failed at ${u.step}.` });
+  }
+}
+
+const sessions = new SessionManager({ spawnSpec, send: sendUpdate });
+
+function currentEngineEntry(): string | undefined {
+  try {
+    return engineEntry();
+  } catch {
+    return undefined;
+  }
+}
+const repo = (() => {
+  const entry = currentEngineEntry();
+  return entry ? selfEditRepo(entry) : undefined;
+})();
+const selfEdit = repo
+  ? new SelfEditController({
+      sessions,
+      repo,
+      sessionPath: getSessionPath,
+      supervise: runSupervisor,
+      verify: (r) => (settings.get().selfEditEval ? verifySelfUpdate(r) : verifyBuild(r)),
+      send: sendUpdate,
+    })
+  : undefined;
+
+const voiceEngine = resolveVoiceEngine(undefined, process.platform);
+const voice = new VoiceService({
+  // The OS recognizer is Windows-only; elsewhere dictation goes through Whisper.
+  ...(process.platform === "win32" ? { stt: voiceEngine.stt } : {}),
+  ...(voiceEngine.tts ? { tts: voiceEngine.tts } : {}),
+  speakable: (t) => speakableText(t),
+  fetch: (input, init) => net.fetch(input as string, init),
+  openai: async () => {
+    const config = await loadConfig().catch(() => undefined);
+    const apiKey = (await keys.engineEnv()).OPENAI_API_KEY ?? process.env.OPENAI_API_KEY ?? config?.providers.gpt?.apiKey;
+    if (!apiKey) return undefined;
+    return { apiKey, baseURL: (config && resolveBaseURL(config, "gpt")) ?? "https://api.openai.com/v1" };
   },
 });
 
@@ -131,6 +194,15 @@ function createWindow(): void {
   window.webContents.on("will-navigate", (event, url) => {
     if (url !== appUrl) event.preventDefault();
   });
+  // The renderer may only use the microphone (Whisper dictation), only for the bundled UI.
+  const ses = window.webContents.session;
+  ses.setPermissionRequestHandler((_wc, permission, callback, details) => {
+    const media = "mediaTypes" in details ? (details.mediaTypes ?? []) : [];
+    callback(allowPermission(permission, details.requestingUrl, appUrl, media));
+  });
+  ses.setPermissionCheckHandler((_wc, permission, requestingOrigin, details) =>
+    permission === "media" && details.mediaType === "audio" && (requestingOrigin === "file://" || details.requestingUrl?.split("#")[0] === appUrl),
+  );
   window.webContents.on("render-process-gone", () => sessions.abandonPrompts());
   // A reload (DevTools, crash recovery) drops the renderer's tabs; stop their
   // engines so none run unseen. Sessions persist and can be resumed from history.
@@ -194,16 +266,32 @@ function registerIpc(): void {
     })),
   );
   ipcMain.handle(IPC.StartSession, async (_e, opts: StartSessionOptions) => {
-    const handle = await sessions.start(opts);
+    const { selfEdit: _never, ...safe } = opts;
+    const handle = await sessions.start(safe);
     labels.set(handle.engineId, sessionLabel(handle.info.workspaceRoot));
     return handle;
   });
-  ipcMain.handle(IPC.StopSession, (_e, id: string) => sessions.stop(id));
+  ipcMain.handle(IPC.StartSelfEdit, async (_e, opts: Pick<StartSessionOptions, "approvalPolicy" | "provider" | "model" | "trace">) => {
+    if (!selfEdit) throw new Error("Self-edit needs the app to run from a scissor source checkout.");
+    const handle = await selfEdit.start({
+      ...(opts.approvalPolicy ? { approvalPolicy: opts.approvalPolicy } : {}),
+      ...(opts.provider ? { provider: opts.provider } : {}),
+      ...(opts.model ? { model: opts.model } : {}),
+      ...(opts.trace !== undefined ? { trace: opts.trace } : {}),
+    });
+    labels.set(handle.engineId, "scissor (self-edit)");
+    return handle;
+  });
+  ipcMain.handle(IPC.StopSession, async (_e, id: string) => {
+    selfEdit?.onClosed(id);
+    await sessions.stop(id);
+  });
   ipcMain.handle(IPC.Run, async (_e, id: string, prompt: string) => {
     const label = labels.get(id) ?? "scissor";
     try {
       const result = await sessions.run(id, prompt);
-      attention({ kind: "session", engineId: id }, runNotice(result, label));
+      if (result.restartRequested) void selfEdit?.onRunResult(id, result);
+      else attention({ kind: "session", engineId: id }, runNotice(result, label));
       return result;
     } catch (err) {
       attention({ kind: "session", engineId: id }, runNotice({ error: err instanceof Error ? err.message : String(err) }, label));
@@ -255,11 +343,38 @@ function registerIpc(): void {
   );
   ipcMain.handle(IPC.EvalCancel, () => evals.cancel());
   ipcMain.handle(IPC.EvalHistory, () => evals.history());
+
+  ipcMain.handle(IPC.AppInfo, () => ({ platform: process.platform, ...(repo ? { selfEditRepo: repo } : {}) }));
+  ipcMain.handle(IPC.GetAppSettings, () => settings.get());
+  ipcMain.handle(IPC.SetAppSettings, async (_e, patch: Partial<AppSettings>) => {
+    const next = await settings.update(patch);
+    await applySettings(next);
+    return next;
+  });
+
+  ipcMain.handle(IPC.VoiceStatus, () => voice.status());
+  ipcMain.handle(IPC.VoiceListen, (e, opts: { locale?: string }) =>
+    voice.listen({ ...(typeof opts?.locale === "string" && opts.locale ? { locale: opts.locale } : {}) }, (text) => {
+      if (!e.sender.isDestroyed()) e.sender.send(IPC.VoicePartial, text);
+    }),
+  );
+  ipcMain.handle(IPC.VoiceCancel, () => voice.cancelListen());
+  ipcMain.handle(IPC.VoiceTranscribe, (_e, audio: ArrayBuffer, mime: string, locale?: string) =>
+    voice.transcribe(new Uint8Array(audio), String(mime), typeof locale === "string" ? locale : undefined),
+  );
+  ipcMain.handle(IPC.VoiceSpeak, (_e, text: string, locale?: string) =>
+    voice.speak(String(text), typeof locale === "string" && locale ? locale : undefined),
+  );
+  ipcMain.handle(IPC.VoiceStopSpeaking, () => voice.stopSpeaking());
+  ipcMain.handle(IPC.VoiceMicAccess, async () =>
+    process.platform === "darwin" ? systemPreferences.askForMediaAccess("microphone") : true,
+  );
 }
 
 let quitting = false;
 app.on("before-quit", (event) => {
   evals.cancel();
+  void voice.dispose();
   if (quitting || sessions.size === 0) return;
   // Let every engine persist its session and take its child processes down.
   event.preventDefault();
@@ -278,6 +393,7 @@ app.on("activate", () => {
 void app.whenReady().then(async () => {
   const loginPath = await resolveLoginPath();
   if (loginPath) process.env.PATH = loginPath;
+  await applySettings(await settings.load());
   installMenu();
   registerIpc();
   createWindow();

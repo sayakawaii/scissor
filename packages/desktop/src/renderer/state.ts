@@ -13,7 +13,7 @@ import type {
   ToolPreview,
   ToolResult,
 } from "@scissor/core";
-import type { DistributiveOmit, EvalRecord, HostPrompt } from "../shared/bridge.js";
+import type { DistributiveOmit, EvalRecord, HostPrompt, SelfUpdate } from "../shared/bridge.js";
 
 export type ChatItem =
   | { kind: "user"; id: string; text: string }
@@ -46,6 +46,10 @@ export interface SessionView {
   usage: { promptTokens: number; completionTokens: number };
   prompts: PendingPrompt[];
   logs: string[];
+  /** A self-edit session: the agent may modify scissor and reload into it. */
+  selfEdit: boolean;
+  /** A self-update is being verified; the engine is down until it reloads. */
+  selfUpdating: boolean;
   /** Id of the assistant/reasoning item still receiving deltas, if any. */
   openText: string | null;
   seq: number;
@@ -61,7 +65,8 @@ export type Action =
   | { type: "log"; level: "info" | "warn"; message: string }
   | { type: "exit"; code: number | null; reason?: string }
   | { type: "transcript"; messages: Message[] }
-  | { type: "notice"; tone: "info" | "warn" | "error" | "ok"; text: string };
+  | { type: "notice"; tone: "info" | "warn" | "error" | "ok"; text: string }
+  | { type: "self_update"; update: SelfUpdate };
 
 const MAX_LOGS = 200;
 const MAX_NOTICE_CHARS = 1500;
@@ -70,10 +75,12 @@ function clip(text: string): string {
   return text.length > MAX_NOTICE_CHARS ? `${text.slice(0, MAX_NOTICE_CHARS)}… (${text.length - MAX_NOTICE_CHARS} more chars)` : text;
 }
 
-export function createView(engineId: string, info: SessionInfo): SessionView {
+export function createView(engineId: string, info: SessionInfo, selfEdit = false): SessionView {
   return {
     engineId,
     info,
+    selfEdit,
+    selfUpdating: false,
     items: [],
     running: false,
     ended: false,
@@ -225,7 +232,7 @@ export function reduce(v: SessionView, a: Action): SessionView {
     case "log":
       return { ...v, logs: [...v.logs, `${a.level === "warn" ? "⚠ " : ""}${a.message}`].slice(-MAX_LOGS) };
     case "exit": {
-      const ended = { ...v, running: false, ended: true, prompts: [] };
+      const ended = { ...v, running: false, ended: true, selfUpdating: false, prompts: [] };
       return a.code === 0 && !a.reason
         ? ended
         : push(ended, {
@@ -238,6 +245,36 @@ export function reduce(v: SessionView, a: Action): SessionView {
       return itemsFromTranscript(v, a.messages);
     case "notice":
       return push(v, { kind: "notice", tone: a.tone, text: a.text });
+    case "self_update":
+      return applySelfUpdate(v, a.update);
+  }
+}
+
+function applySelfUpdate(v: SessionView, u: SelfUpdate): SessionView {
+  switch (u.phase) {
+    case "restarting":
+      // run_end already showed "Restart requested: <reason>".
+      return { ...v, selfUpdating: true };
+    case "verifying":
+      return push({ ...v, selfUpdating: true }, { kind: "notice", tone: "info", text: `Verifying the new version (generation ${u.generation})…` });
+    case "verified":
+      return push(v, { kind: "notice", tone: "ok", text: `Verification passed: ${u.detail}` });
+    case "rolledBack":
+      return push(v, {
+        kind: "notice",
+        tone: "error",
+        text: clip(`Self-update failed at "${u.step}" and was rolled back; the agent is told on its next turn.
+${u.detail}`),
+      });
+    case "restarted":
+      return push(
+        { ...v, info: u.info, selfUpdating: false, ended: false },
+        { kind: "notice", tone: "ok", text: `Reloaded scissor (generation ${u.generation}). Continue the conversation.` },
+      );
+    case "log":
+      return u.message ? { ...v, logs: [...v.logs, u.message].slice(-MAX_LOGS) } : v;
+    case "error":
+      return push({ ...v, selfUpdating: false }, { kind: "notice", tone: "error", text: clip(`Self-update supervisor failed: ${u.message}`) });
   }
 }
 
@@ -254,7 +291,7 @@ export interface AppState {
 }
 
 export type AppAction =
-  | { type: "open"; engineId: string; info: SessionInfo }
+  | { type: "open"; engineId: string; info: SessionInfo; selfEdit?: boolean }
   | { type: "close"; engineId: string }
   | { type: "activate"; engineId: string }
   | { type: "page"; page: Page }
@@ -264,6 +301,7 @@ export const initialAppState: AppState = { views: {}, order: [], active: null, p
 
 /** Actions that mean a background session wants the user's attention. */
 function needsAttention(a: Action): boolean {
+  if (a.type === "self_update") return a.update.phase === "restarted" || a.update.phase === "rolledBack" || a.update.phase === "error";
   return a.type === "run_end" || a.type === "run_error" || a.type === "prompt" || a.type === "exit";
 }
 
@@ -276,7 +314,7 @@ export function reduceApp(s: AppState, a: AppAction): AppState {
     case "open":
       return {
         ...s,
-        views: { ...s.views, [a.engineId]: createView(a.engineId, a.info) },
+        views: { ...s.views, [a.engineId]: createView(a.engineId, a.info, a.selfEdit === true) },
         order: [...s.order, a.engineId],
         active: a.engineId,
         page: "sessions",

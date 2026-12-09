@@ -15,8 +15,14 @@
  * Run: node --import tsx scripts/test-voice.mts
  */
 import assert from "node:assert/strict";
+import type { ChildProcess } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { PassThrough, Writable } from "node:stream";
 import {
   isStopPhrase,
+  MacSayTtsProvider,
+  parseSayVoices,
+  voiceForLocale,
   resolveVoiceEngine,
   speakableText,
   type SttProvider,
@@ -54,7 +60,12 @@ import {
   assert.equal(linux.stt.name, "none", "auto → no local STT off-Windows");
   assert.equal(await linux.stt.available(), false, "unavailable off-Windows");
   assert.match(linux.stt.unavailableReason(), /Windows/, "reason explains the platform limit");
-  assert.equal(linux.tts, undefined, "no TTS off-Windows under auto");
+  assert.equal(linux.tts, undefined, "no TTS on Linux under auto");
+
+  const mac = resolveVoiceEngine(undefined, "darwin");
+  assert.equal(mac.tts?.name, "say", "auto → macOS say");
+  assert.equal(await mac.tts!.available(), true);
+  assert.equal(await resolveVoiceEngine({ tts: "say" }, "win32").tts!.available(), false, "say is macOS-only");
 
   const openai = resolveVoiceEngine({ stt: "openai", tts: "none" }, "linux");
   assert.equal(openai.stt.name, "openai");
@@ -403,6 +414,70 @@ function makeController(stt: SttProvider, tts?: TtsProvider, speakReplies = true
   const all = out.join("");
   assert.ok(all.includes("你好"), "showed the live hypothesis");
   assert.ok(all.includes("\r"), "rewrote the partial line in place");
+}
+
+// macOS `say`: voice list parsing, locale → voice, text on stdin, abort kills it.
+{
+  const list = [
+    "Alex                en_US    # Most people recognize me by my voice.",
+    "Good News           en_US    # Hello! My name is Good News.",
+    "Tingting            zh_CN    # 你好，我叫婷婷。",
+    "Sin-ji              zh_HK    # 您好，我叫善怡。",
+    "junk line",
+  ].join("\n");
+  const voices = parseSayVoices(list);
+  assert.deepEqual(voices.map((v) => v.name), ["Alex", "Good News", "Tingting", "Sin-ji"]);
+  assert.equal(voices[2]!.locale, "zh-CN");
+  assert.equal(voiceForLocale(voices, "zh-CN"), "Tingting");
+  assert.equal(voiceForLocale(voices, "zh-TW"), "Tingting", "same language when the region is missing");
+  assert.equal(voiceForLocale(voices, "fr-FR"), undefined, "unknown language keeps the default voice");
+  assert.equal(voiceForLocale(voices, undefined), undefined);
+
+  const calls: { args: string[]; stdin: string; killed: boolean }[] = [];
+  const fakeSpawn = (_cmd: string, args: string[]) => {
+    const child = new EventEmitter() as EventEmitter & Record<string, unknown>;
+    const call = { args, stdin: "", killed: false };
+    calls.push(call);
+    const stdout = new PassThrough();
+    child.stdout = stdout;
+    child.stderr = new PassThrough();
+    child.stdin = new Writable({
+      write(chunk, _enc, cb) {
+        call.stdin += String(chunk);
+        cb();
+      },
+      final(cb) {
+        cb();
+        if (args[1] === "?") {
+          stdout.end(list);
+          setImmediate(() => child.emit("close", 0));
+        } else if (!call.stdin.includes("hang")) {
+          setImmediate(() => child.emit("close", 0));
+        }
+      },
+    });
+    child.kill = () => {
+      call.killed = true;
+      setImmediate(() => child.emit("close", null));
+      return true;
+    };
+    return child as unknown as ChildProcess;
+  };
+  const say = new MacSayTtsProvider("darwin", fakeSpawn);
+  await say.speak("--not-a-flag 你好", { locale: "zh-CN" });
+  const spoken = calls.find((c) => c.args[0] === "-v" && c.args[1] !== "?")!;
+  assert.deepEqual(spoken.args, ["-v", "Tingting"]);
+  assert.equal(spoken.stdin, "--not-a-flag 你好", "text goes on stdin, never argv");
+  await say.speak("hi");
+  assert.deepEqual(calls[calls.length - 1]!.args, [], "no locale → default voice");
+  assert.equal(calls.filter((c) => c.args[1] === "?").length, 1, "voice list cached");
+
+  const ac = new AbortController();
+  const pending = say.speak("hang on", { signal: ac.signal });
+  await new Promise((r) => setImmediate(r));
+  ac.abort();
+  await pending;
+  assert.equal(calls[calls.length - 1]!.killed, true, "abort stops speaking");
 }
 
 process.stdout.write("test-voice: ALL PASS\n");

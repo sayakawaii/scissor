@@ -19,10 +19,13 @@ strict engine / UI split:
 - `packages/desktop` — Electron app. Main process spawns one `serve --stdio`
  per session; renderer is sandboxed React with no Node. Keep main-process
  logic in Electron-free modules (`engine-host`, `session-manager`,
- `key-store`, `shell-env`, `mcp-admin`, `eval-runner`, `attention`) and the
+ `key-store`, `shell-env`, `mcp-admin`, `eval-runner`, `attention`,
+ `self-edit`, `app-settings`, `voice-service`, `permissions`) and the
  renderer's logic in pure modules (`state.ts`, `format.ts`, `mcp-form.ts`,
- `prefs.ts`), so `scripts/test-desktop*.mts` cover them without Electron.
- Trace parsing stays in cli and reaches the app through `@scissor/cli/insights`.
+ `prefs.ts`, `voice.ts`), so `scripts/test-desktop*.mts` cover them without
+ Electron. Trace parsing stays in cli and reaches the app through
+ `@scissor/cli/insights`; the self-edit supervisor and voice providers through
+ `@scissor/cli/host`.
  Secrets (API keys, MCP env values) never cross into the renderer. Not part of
  the pre-push build; typecheck + tests are.
 

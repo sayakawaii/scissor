@@ -33,9 +33,10 @@ export interface RouterConfig {
 /**
  * Which speech engine to use; "auto" picks the best local option per platform.
  * "windows-stream" keeps one recognizer running (live partials, instant turns);
- * "windows" is the simpler spawn-per-turn engine.
+ * "windows" is the simpler spawn-per-turn engine. "say" is macOS's built-in
+ * text-to-speech (TTS only).
  */
-export type VoiceProviderId = "auto" | "windows" | "windows-stream" | "openai" | "none";
+export type VoiceProviderId = "auto" | "windows" | "windows-stream" | "say" | "openai" | "none";
 
 /**
  * Voice I/O config (spoken conversation via `/voice`). Pure data — the audio
@@ -46,7 +47,7 @@ export interface VoiceConfig {
   enabled?: boolean;
   /** Speech-to-text engine. "auto" → Windows System.Speech on win32. */
   stt?: VoiceProviderId;
-  /** Text-to-speech engine for the agent's replies. "auto" → Windows SAPI. */
+  /** Text-to-speech engine for the agent's replies. "auto" → Windows SAPI, macOS `say`. */
   tts?: VoiceProviderId;
   /** BCP-47 locale for recognition/synthesis, e.g. "en-US", "zh-CN". */
   locale?: string;

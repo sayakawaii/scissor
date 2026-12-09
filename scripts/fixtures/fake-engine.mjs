@@ -3,6 +3,8 @@
 //   (default) session.run asks the host for approval; result reflects the reply
 //   crash     session.run writes to stderr and exits 3
 //   stubborn  ignores shutdown and keeps a grandchild process alive
+//   restart   session.run asks for a self-update reload (reason = the prompt);
+//             session.create echoes resume, reporting generation 1 when resumed
 import { spawn } from "node:child_process";
 import { createLineSplitter, JsonRpcPeer, PROTOCOL_VERSION } from "@scissor/core/protocol";
 
@@ -18,14 +20,14 @@ peer.onRequest("session.create", (p) => {
     peer.notify("log", { level: "info", message: `grandchild:${child.pid}` });
   }
   return {
-    sessionId: "fake-session",
+    sessionId: p.resume ?? "fake-session",
     provider: "deepseek",
     model: "fake",
     workspaceRoot: p.workspaceRoot,
     approvalPolicy: "confirm-each",
-    generation: 0,
+    generation: mode === "restart" && p.resume ? 1 : 0,
     sandbox: "none",
-    resumed: false,
+    resumed: Boolean(p.resume),
   };
 });
 
@@ -35,6 +37,7 @@ peer.onRequest("session.run", async (p) => {
     process.exit(3);
   }
   peer.notify("event", { type: "assistant_text", delta: `echo ${p.prompt}` });
+  if (mode === "restart") return { finalText: "", turns: 1, aborted: false, restartRequested: { reason: p.prompt } };
   active = new AbortController();
   try {
     const r = await peer.request(
@@ -49,6 +52,9 @@ peer.onRequest("session.run", async (p) => {
     active = null;
   }
 });
+
+peer.onRequest("session.transcript", () => ({ messages: [] }));
+peer.onRequest("session.state", () => ({ running: active !== null, messageCount: 0, todos: [], scratchpad: {} }));
 
 peer.onRequest("session.cancel", () => {
   const cancelled = active !== null;

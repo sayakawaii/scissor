@@ -187,6 +187,17 @@ try {
 
   await evaluate(`document.querySelector(".tab").click()`);
   await waitFor(`document.querySelector(".composer") !== null`, "back to the session");
+  assert.equal(await evaluate(`document.querySelector(".composer .mic") !== null`), true, "mic button in the composer");
+
+  await evaluate(`document.querySelector(".settings-link").click()`);
+  await waitFor(`[...document.querySelectorAll(".modal h3")].some(h => h.textContent === "Network")`, "settings: network section");
+  assert.ok(
+    await evaluate(`[...document.querySelectorAll(".modal h3")].some(h => h.textContent === "Voice")`),
+    "settings: voice section",
+  );
+  await shot("7-settings");
+  await evaluate(`document.querySelector(".modal-head button.link").click()`);
+  await waitFor(`document.querySelector(".modal") === null`, "settings closed");
   await key("w");
   await waitFor(`document.querySelector(".welcome") !== null`, "tab closed by shortcut");
   console.log("smoke-desktop: UI checks passed");

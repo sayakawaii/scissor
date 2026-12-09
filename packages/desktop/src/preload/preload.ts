@@ -44,6 +44,22 @@ const bridge: ScissorBridge = {
     ipcRenderer.on(IPC.Focus, handler);
     return () => ipcRenderer.removeListener(IPC.Focus, handler);
   },
+  appInfo: () => ipcRenderer.invoke(IPC.AppInfo),
+  startSelfEdit: (opts) => ipcRenderer.invoke(IPC.StartSelfEdit, opts),
+  getAppSettings: () => ipcRenderer.invoke(IPC.GetAppSettings),
+  setAppSettings: (patch) => ipcRenderer.invoke(IPC.SetAppSettings, patch),
+  voiceStatus: () => ipcRenderer.invoke(IPC.VoiceStatus),
+  voiceListen: (opts) => ipcRenderer.invoke(IPC.VoiceListen, opts),
+  voiceCancel: () => ipcRenderer.invoke(IPC.VoiceCancel),
+  onVoicePartial: (listener) => {
+    const handler = (_e: IpcRendererEvent, text: string) => listener(text);
+    ipcRenderer.on(IPC.VoicePartial, handler);
+    return () => ipcRenderer.removeListener(IPC.VoicePartial, handler);
+  },
+  voiceTranscribe: (audio, mime, locale) => ipcRenderer.invoke(IPC.VoiceTranscribe, audio, mime, locale),
+  voiceSpeak: (text, locale) => ipcRenderer.invoke(IPC.VoiceSpeak, text, locale),
+  voiceStopSpeaking: () => ipcRenderer.invoke(IPC.VoiceStopSpeaking),
+  voiceMicAccess: () => ipcRenderer.invoke(IPC.VoiceMicAccess),
 };
 
 contextBridge.exposeInMainWorld("scissor", bridge);

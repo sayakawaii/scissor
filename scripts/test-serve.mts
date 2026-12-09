@@ -88,7 +88,7 @@ function harness(steps: Step[], opts: { tracer?: Tracer; createDelayMs?: number 
       if (opts.createDelayMs) await new Promise((r) => setTimeout(r, opts.createDelayMs));
       const agent = new Agent({
         provider: new ScriptProvider(steps),
-        tools: defaultTools(),
+        tools: defaultTools({ selfEdit: params.selfEdit ?? false }),
         workspaceRoot: params.workspaceRoot,
         approvalPolicy: params.approvalPolicy ?? "confirm-each",
         systemPrompt: "s",
@@ -332,6 +332,25 @@ for (const reply of [{ decision: "reject" }, { decision: "yes please" }, new Err
   const states = h.log.flatMap((x) => (x.kind === "event" && x.event.type === "state" ? [x.event] : []));
   assert.equal(states.length, 1, "exactly one state change");
   assert.deepEqual(states[0]!.todos, [{ id: "1", content: "do it", status: "in_progress" }]);
+}
+
+// 6b. selfEdit: restart_self exists only when asked for, and ends the run with
+//     restartRequested so the host can verify and respawn.
+{
+  const restart = { id: "r", name: "restart_self", arguments: { reason: "reload my edit" } };
+  const h = harness([{ text: "", toolCalls: [restart] }]);
+  cleanup.push(h.workspace);
+  await h.client.request(EngineMethod.Initialize, { protocolVersion: PROTOCOL_VERSION });
+  await rejects(h.client.request(EngineMethod.SessionCreate, { workspaceRoot: h.workspace, selfEdit: 1 }), RpcErrorCode.InvalidParams, /selfEdit/);
+  await h.client.request(EngineMethod.SessionCreate, { workspaceRoot: h.workspace, selfEdit: true });
+  const r = await h.client.request<SessionRunResult>(EngineMethod.SessionRun, { prompt: "edit yourself" });
+  assert.deepEqual(r.restartRequested, { reason: "reload my edit" });
+
+  const plain = harness([{ text: "", toolCalls: [restart] }, { text: "done", toolCalls: [] }]);
+  cleanup.push(plain.workspace);
+  await ready(plain);
+  const r2 = await plain.client.request<SessionRunResult>(EngineMethod.SessionRun, { prompt: "edit yourself" });
+  assert.equal(r2.restartRequested, undefined, "no restart without selfEdit");
 }
 
 // 7. shutdown answers, then persists + disposes and signals the process to exit.

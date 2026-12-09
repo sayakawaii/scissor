@@ -76,6 +76,11 @@ export interface SessionCreateParams {
   mcp?: boolean;
   router?: boolean;
   trace?: boolean;
+  /**
+   * Let the agent edit scissor itself and call `restart_self`; a run then ends
+   * with `restartRequested` and the host is expected to verify + respawn.
+   */
+  selfEdit?: boolean;
 }
 
 export interface SessionInfo {

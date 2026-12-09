@@ -8,7 +8,10 @@ interface Props {
   busy: boolean;
   evalRunning: boolean;
   modKey: string;
+  /** Set when the app runs from a scissor checkout and can edit itself. */
+  selfEditRepo?: string;
   onNew(): void;
+  onSelfEdit(): void;
   onResume(s: SessionSummary): void;
   onActivate(engineId: string): void;
   onClose(engineId: string): void;
@@ -24,7 +27,7 @@ const PAGES: { page: Page; label: string; key: string }[] = [
 ];
 
 export function Sidebar(props: Props) {
-  const { app, recent, busy, evalRunning, modKey, onNew, onResume, onActivate, onClose, onPage, onSettings } = props;
+  const { app, recent, busy, evalRunning, modKey, selfEditRepo, onNew, onSelfEdit, onResume, onActivate, onClose, onPage, onSettings } = props;
   const openIds = new Set(app.order.map((id) => app.views[id]?.info.sessionId));
   return (
     <nav className="sidebar">
@@ -46,6 +49,16 @@ export function Sidebar(props: Props) {
       <button className="primary block" onClick={onNew} disabled={busy} title={`${modKey}+O`}>
         {busy ? "Starting…" : "Open folder…"}
       </button>
+      {selfEditRepo && (
+        <button
+          className="block self-edit-btn"
+          onClick={onSelfEdit}
+          disabled={busy}
+          title={`Let the agent modify scissor itself (${selfEditRepo}); each reload is type-checked and built, and rolled back if it fails.`}
+        >
+          ✂ Self-edit scissor
+        </button>
+      )}
 
       {app.order.length > 0 && <h3>Open</h3>}
       {app.order.map((id, i) => {
@@ -58,7 +71,7 @@ export function Sidebar(props: Props) {
             title={`${v.info.workspaceRoot}${i < 9 ? `  (${modKey}+${i + 1})` : ""}`}
           >
             <span className={`dot ${v.running ? "dot-running" : v.ended ? "dot-error" : "dot-ok"}`} />
-            <span className="tab-name">{baseName(v.info.workspaceRoot)}</span>
+            <span className="tab-name">{v.selfEdit ? "scissor (self-edit)" : baseName(v.info.workspaceRoot)}</span>
             {v.prompts.length > 0 ? (
               <span className="badge">needs you</span>
             ) : (
