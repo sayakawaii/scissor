@@ -23,9 +23,11 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck
+      - run: npm run build
       - name: Packaging test (engine bundle runs alone, config matches main)
         run: node --import tsx scripts/test-desktop-p4.mts
-      - run: npm run dist:desktop
+      - run: npm run build:desktop -w @scissor/desktop
+      - run: npm run dist -w @scissor/desktop
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
       - uses: actions/upload-artifact@v4
