@@ -214,6 +214,11 @@ export interface AgentOptions {
    * with a single clarifying question. Off for specific requests (zero cost).
    */
   autoClarify?: boolean;
+  /**
+   * When the turn cap cuts a run off mid-action, make one extra tool-free call
+   * so it ends with a summary instead of an unanswered tool result. Default on.
+   */
+  wrapUpOnTurnLimit?: boolean;
 }
 
 export interface RunResult {
@@ -222,6 +227,8 @@ export interface RunResult {
   aborted: boolean;
   /** Set when the model called restart_self; the caller should reload. */
   restartRequested?: { reason: string };
+  /** The run used every turn without the model finishing on its own. */
+  turnLimit?: boolean;
 }
 
 /**
@@ -276,6 +283,7 @@ export class Agent {
   private reminders = new ReminderTracker();
   /** The reminder rules evaluated after each turn's tool calls. */
   private reminderRules: Reminder[];
+  private wrapUpOnTurnLimit: boolean;
   /** Set when restart_self is invoked during a run. */
   private pendingRestart?: { reason: string };
   /** When true, apply the vagueness heuristic to each run's user input. */
@@ -318,6 +326,7 @@ export class Agent {
     this.autoClarify = opts.autoClarify ?? false;
     if (opts.toolTimeoutMs !== undefined) this.toolTimeoutMs = opts.toolTimeoutMs;
     this.reminderRules = opts.reminders ?? defaultReminders();
+    this.wrapUpOnTurnLimit = opts.wrapUpOnTurnLimit ?? true;
     // Unified lifecycle-hook chain: TDD gate (if enabled) runs first, then any
     // user-supplied guardrails (e.g. oscillation), and finally the approval
     // gate so we only prompt for calls that passed the earlier policy checks.
@@ -543,10 +552,12 @@ export class Agent {
     let editsSinceVerify = false;
     let verifyAttempts = 0;
     let compactionFailed = false;
+    this.reminders.startRun();
 
     while (turn < this.maxTurns) {
       if (signal?.aborted) return { finalText, turns: turn, aborted: true };
       turn += 1;
+      this.reminders.noteTurn(turn, this.maxTurns);
       callbacks.onTurnStart?.(turn);
       if (this.autoCompact && !compactionFailed && this.contextSize() > this.compactThresholdTokens) {
         const ok = await this.compactOldest(callbacks, signal);
@@ -650,9 +661,12 @@ export class Agent {
         const failed = toolResult.isError === true;
         if (!failed && (call.name === "write_file" || call.name === "edit_file")) {
           editsSinceVerify = true;
-          this.reminders.noteEdit();
           const p = call.arguments.path;
+          this.reminders.noteEdit(typeof p === "string" ? p : undefined);
           if (typeof p === "string") editedFiles.add(p);
+          if (typeof p === "string" && call.name === "write_file" && toolResult.content.startsWith("Created ")) {
+            this.reminders.noteCreated(p);
+          }
         }
         // A sub-agent may have edited files; verify after delegation too.
         if (!failed && call.name === "spawn_subagent") {
@@ -662,6 +676,11 @@ export class Agent {
         // it has already validated with the project's checker.
         if (!failed && call.name === "diagnostics") {
           this.reminders.noteVerified();
+        }
+        // A command still running in the background has no verdict yet.
+        const stillRunning = !failed && !toolResult.content.startsWith("Exit code:");
+        if (call.name === "run_shell" && typeof call.arguments.command === "string" && !stillRunning) {
+          this.reminders.noteCommand(call.arguments.command, !failed);
         }
         this.reminders.record(call.name, failed);
         const message: Message = {
@@ -701,7 +720,38 @@ export class Agent {
       }
     }
 
-    return { finalText, turns: turn, aborted: false };
+    if (this.wrapUpOnTurnLimit && !signal?.aborted) {
+      finalText = (await this.wrapUp(callbacks, signal)) || finalText;
+    }
+    return { finalText, turns: turn, aborted: false, turnLimit: true };
+  }
+
+  /**
+   * One tool-free closing call after the turn cap: the notice rides on the last
+   * tool result (pairing stays valid) and any tool calls in the reply are
+   * dropped, so the transcript ends on a plain assistant summary.
+   */
+  private async wrapUp(callbacks: AgentCallbacks, signal?: AbortSignal): Promise<string> {
+    const last = this.messages[this.messages.length - 1];
+    if (!last || (last.role !== "tool" && last.role !== "user")) return "";
+    last.content +=
+      `\n\n[turn limit reached] This run has used all ${this.maxTurns} turns; tools are now ` +
+      `disabled. Reply with a short final summary: what is done, what is not, how it was ` +
+      `verified, and any scratch files left behind. The user can ask you to continue.`;
+    try {
+      const result = await this.provider.chat({
+        messages: this.messages,
+        tools: this.tools,
+        signal,
+        callbacks: { onText: callbacks.onAssistantText, onReasoning: callbacks.onReasoning },
+      });
+      if (result.usage) callbacks.onUsage?.(result.usage);
+      const text = result.text.trim() || `Stopped at the turn limit (${this.maxTurns} turns) before finishing.`;
+      this.messages.push({ role: "assistant", content: text });
+      return text;
+    } catch {
+      return "";
+    }
   }
 
   /**

@@ -166,4 +166,15 @@ assert.match(renderToolInventory([]), /No tools are available/, "the empty case 
   assert.doesNotMatch(sys, /- edit_file:/, "a tool this agent lacks is not advertised");
 }
 
+// ------------------------------------------------------- finishing guidance
+
+{
+  const base = { workspaceRoot: "/w", platform: "linux", approvalPolicy: "auto" as const };
+  const withGuidance = buildSystemPrompt(base);
+  assert.match(withGuidance, /Verification serves the request/, "bounded-verification guidance on by default");
+  assert.match(withGuidance, /that spec is the authority/, "spec-authority guidance on by default");
+  const ablated = buildSystemPrompt({ ...base, noConvergeGuidance: true });
+  assert.doesNotMatch(ablated, /Verification serves the request|spec is the authority/, "ablation drops it");
+}
+
 process.stdout.write("test-prompt: ALL PASS\n");

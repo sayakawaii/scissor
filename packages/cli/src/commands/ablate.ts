@@ -17,6 +17,7 @@ const ABLATE_ENV = [
   "SCISSOR_NO_RETRIEVE",
   "SCISSOR_NO_VERIFY",
   "SCISSOR_NO_ROUTER",
+  "SCISSOR_NO_CONVERGE",
   "SCISSOR_EXPERIENCE_ADVICE",
   "SCISSOR_EXPERIENCE_ROUTE",
 ] as const;
@@ -26,6 +27,7 @@ const ABLATIONS: { component: string; env: Record<string, string> }[] = [
   { component: "repo-map", env: { SCISSOR_NO_REPOMAP: "1" } },
   { component: "retrieve", env: { SCISSOR_NO_RETRIEVE: "1" } },
   { component: "verify-loop", env: { SCISSOR_NO_VERIFY: "1" } },
+  { component: "converge", env: { SCISSOR_NO_CONVERGE: "1" } },
 ];
 
 function parseList(v?: string): string[] | undefined {

@@ -104,6 +104,8 @@ export interface SessionRunResult {
   turns: number;
   aborted: boolean;
   restartRequested?: { reason: string };
+  /** The run used its whole turn budget; it ended with a summary and can be continued. */
+  turnLimit?: boolean;
 }
 
 export interface SessionStateResult {

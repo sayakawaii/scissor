@@ -32,6 +32,8 @@ export interface PromptContext {
    * the experience advisor is explicitly enabled; the agent remains the decider.
    */
   experienceAdvice?: string;
+  /** Omit the finishing guidance (bounded verification, spec authority); for ablation. */
+  noConvergeGuidance?: boolean;
 }
 
 /**
@@ -163,6 +165,12 @@ export function buildSystemPrompt(ctx: PromptContext): string {
         `- Make the smallest correct change. Prefer edit_file over rewriting whole files.`,
         `- When a request is ambiguous or depends on a user decision, call ask_user instead of assuming.`,
         `- After making changes, verify them when practical (e.g. run tests or the program).`,
+        ...(ctx.noConvergeGuidance
+          ? []
+          : [
+              `- Verification serves the request: once the requested behavior is implemented and the project's checks pass, finish. If the existing tests look thin, one ad-hoc check script is fine — delete it afterwards, and don't spend turns debugging the check itself.`,
+              `- When the task states a spec (a README, docs, the user's words), that spec is the authority. Don't install packages or use another implementation as the oracle unless asked; where they disagree with the spec, the spec wins.`,
+            ]),
         `- Long-running commands are fine: start them with a generous block_until_ms, or background them and poll, rather than avoiding them.`,
         `- Keep the user informed with short, clear explanations. Do not narrate every trivial action.`,
         `- Never fabricate file contents or command output; use tools to obtain real results.`,

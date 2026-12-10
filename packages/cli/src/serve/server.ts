@@ -384,6 +384,7 @@ export function createEngineServer(opts: EngineServerOptions): EngineServer {
         turns: result.turns,
         aborted: result.aborted,
         ...(result.restartRequested ? { restartRequested: result.restartRequested } : {}),
+        ...(result.turnLimit ? { turnLimit: true } : {}),
       };
     } catch (err) {
       throw new JsonRpcError(RpcErrorCode.InternalError, friendlyError(err));

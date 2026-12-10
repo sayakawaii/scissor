@@ -21,6 +21,7 @@ import {
   estimateConversationTokens,
   estimateMessageTokens,
   estimateTokens,
+  isTestCommand,
   ReminderTracker,
   renderReminders,
   todoWriteTool,
@@ -250,6 +251,240 @@ const rules = defaultReminders();
   const withReminder = toolMessages.filter((m) => m.content.includes("system-reminder"));
   assert.equal(withReminder.length, 1, "exactly one message carries the nudge");
   assert.equal(withReminder[0]!.toolCallId, "c", "it is the last result of the turn");
+}
+
+// ------------------------------------------------- convergence: budget + green
+
+{
+  assert.ok(isTestCommand("node test.js"));
+  assert.ok(isTestCommand("node test/cache.test.js"));
+  assert.ok(isTestCommand("npm test"));
+  assert.ok(isTestCommand("python -m pytest -q"));
+  assert.ok(isTestCommand("go test ./..."));
+  assert.ok(!isTestCommand("node diff-check.js"));
+  assert.ok(!isTestCommand("node verify.tmp.js"));
+  assert.ok(!isTestCommand("npm install --no-save semver"));
+}
+
+/** Mock write_file / run_shell: the agent keys edit and test tracking on the names. */
+function convergenceTools(shell: (cmd: string) => boolean): Tool[] {
+  const existing = new Set<string>(["a.js"]);
+  return [
+    {
+      name: "write_file",
+      description: "write",
+      mutating: true,
+      parameters: { type: "object", properties: {} },
+      async run(args) {
+        const p = String(args.path);
+        const verb = existing.has(p) ? "Overwrote" : "Created";
+        existing.add(p);
+        return { content: `${verb} ${p} (1 bytes).` };
+      },
+    },
+    {
+      name: "edit_file",
+      description: "edit",
+      mutating: true,
+      parameters: { type: "object", properties: {} },
+      async run(args) {
+        return { content: `Edited ${String(args.path)}: 1 replacement(s).` };
+      },
+    },
+    {
+      name: "run_shell",
+      description: "shell",
+      mutating: true,
+      parameters: { type: "object", properties: {} },
+      async run(args) {
+        const ok = shell(String(args.command));
+        return { content: `Exit code: ${ok ? 0 : 1} (shell 1, 5ms)\n\n${ok ? "OK" : "FAIL"}`, isError: !ok };
+      },
+    },
+  ];
+}
+
+const shellCall = (turn: number, command: string): ChatResult => ({
+  text: "",
+  toolCalls: [{ id: `s${turn}`, name: "run_shell", arguments: { command } }],
+});
+const writeCall = (turn: number): ChatResult => ({
+  text: "",
+  toolCalls: [{ id: `w${turn}`, name: "write_file", arguments: { path: "a.js", content: "x" } }],
+});
+
+/** Map of turn → reminder names that fired on that turn's last tool result. */
+function firedByTurn(agent: Agent): Map<number, string> {
+  const out = new Map<number, string>();
+  agent
+    .getMessages()
+    .filter((m) => m.role === "tool")
+    .forEach((m, i) => {
+      if (m.content.includes("[system-reminder]")) out.set(i + 1, m.content.split("[system-reminder]")[1]!);
+    });
+  return out;
+}
+
+{
+  // Edit, tests go green at turn 2, then the agent keeps poking with ad-hoc scripts.
+  const provider = new ScriptProvider();
+  const agent = new Agent({
+    provider,
+    tools: convergenceTools(() => true),
+    workspaceRoot: os.tmpdir(),
+    approvalPolicy: "auto",
+    systemPrompt: "BASE",
+    maxTurns: 25,
+  });
+  provider.queue = [writeCall(1), shellCall(2, "node test.js")];
+  for (let t = 3; t <= 25; t++) provider.queue.push(shellCall(t, `node scratch-${t}.js`));
+  await agent.run("implement the spec");
+  const fired = firedByTurn(agent);
+  assert.match(fired.get(6) ?? "", /tests passed 4 turns ago \(`node test\.js`\)/, "post-green at +4");
+  assert.match(fired.get(10) ?? "", /tests passed 8 turns ago/, "post-green again at +8");
+  assert.ok(!fired.get(7), "post-green fires on its schedule, not every turn");
+  assert.match(fired.get(20) ?? "", /5 turns remain in this run \(turn 20 of 25\)/, "wrap-up warning");
+  assert.match(fired.get(24) ?? "", /next turn is the last one/, "final-turn warning");
+  assert.deepEqual(
+    [...fired.keys()].sort((a, b) => a - b),
+    [6, 10, 20, 24],
+    "no other convergence reminders",
+  );
+
+  // The next request starts clean: the old green streak doesn't carry over.
+  provider.queue = [shellCall(1, "node scratch.js"), shellCall(2, "node scratch.js"), shellCall(3, "node a.js"), shellCall(4, "node b.js"), shellCall(5, "node c.js")];
+  const before = agent.getMessages().filter((m) => m.role === "tool").length;
+  await agent.run("now something else");
+  const after = agent.getMessages().filter((m) => m.role === "tool").slice(before);
+  assert.ok(after.every((m) => !m.content.includes("tests passed")), "green state is per-run");
+}
+
+{
+  // A failing test run ends the green streak; a pass without any edit never starts one.
+  const testResults = [true, true, false, true];
+  const provider = new ScriptProvider();
+  const agent = new Agent({
+    provider,
+    tools: convergenceTools((cmd) => (cmd === "node test.js" ? testResults.shift()! : true)),
+    workspaceRoot: os.tmpdir(),
+    approvalPolicy: "auto",
+    systemPrompt: "BASE",
+    maxTurns: 40,
+  });
+  provider.queue = [
+    shellCall(1, "node test.js"), // passes, but nothing edited yet: no streak
+    writeCall(2),
+    shellCall(3, "node test.js"), // green from turn 3
+    shellCall(4, "node scratch.js"),
+    shellCall(5, "node test.js"), // red: streak over
+    writeCall(6),
+    shellCall(7, "node test.js"), // green again from turn 7
+  ];
+  for (let t = 8; t <= 12; t++) provider.queue.push(shellCall(t, `node scratch-${t}.js`));
+  provider.queue.push({ text: "done", toolCalls: [] });
+  await agent.run("fix it");
+  const fired = firedByTurn(agent);
+  assert.ok(!fired.get(5) && !fired.get(7), "red run at turn 5 cancelled the turn-3 streak");
+  assert.match(fired.get(11) ?? "", /tests passed 4 turns ago/, "new streak counts from turn 7");
+}
+
+{
+  // Tests green, then a check script the agent created keeps failing.
+  const provider = new ScriptProvider();
+  const agent = new Agent({
+    provider,
+    tools: convergenceTools((cmd) => !cmd.includes("check.js")),
+    workspaceRoot: os.tmpdir(),
+    approvalPolicy: "auto",
+    systemPrompt: "BASE",
+  });
+  provider.queue = [
+    writeCall(1),
+    shellCall(2, "node test.js"),
+    { text: "", toolCalls: [{ id: "mk", name: "write_file", arguments: { path: "check.js", content: "x" } }] },
+    shellCall(4, "node check.js"),
+    shellCall(5, "node .\\check.js"),
+    { text: "done", toolCalls: [] },
+  ];
+  await agent.run("implement");
+  const fired = firedByTurn(agent);
+  assert.ok(!fired.get(4), "one failure is not a loop");
+  assert.match(fired.get(5) ?? "", /2 runs of your own scratch check \(`check\.js`\) have failed while the project's tests pass/);
+
+  // A failing command on a pre-existing file is a real failure, not a scratch loop.
+  const provider2 = new ScriptProvider();
+  const agent2 = new Agent({
+    provider: provider2,
+    tools: convergenceTools((cmd) => !cmd.includes("a.js")),
+    workspaceRoot: os.tmpdir(),
+    approvalPolicy: "auto",
+    systemPrompt: "BASE",
+  });
+  provider2.queue = [writeCall(1), shellCall(2, "node test.js"), shellCall(3, "node a.js"), shellCall(4, "node a.js")];
+  await agent2.run("implement");
+  assert.ok(![...firedByTurn(agent2).values()].some((t) => t.includes("scratch")), "a.js was not created this run");
+}
+
+{
+  // Unverified edits count distinct files, and a passing test run clears them.
+  const tracker = new ReminderTracker();
+  for (let i = 0; i < 6; i++) tracker.noteEdit("check.js");
+  assert.equal(tracker.context("edit_file", false, []).unverifiedEdits, 1, "one file edited six times");
+  for (const f of ["a.js", "./b.js", "c.js", "d.js"]) tracker.noteEdit(f);
+  assert.equal(tracker.context("edit_file", false, []).unverifiedEdits, 5);
+  tracker.noteCommand("node test.js", true);
+  assert.equal(tracker.context("run_shell", false, []).unverifiedEdits, 0, "passing tests verify the edits");
+}
+
+{
+  // At the turn cap the run ends with a tool-free summary, not a dangling tool result.
+  const provider = new ScriptProvider();
+  const seen: ChatParams[] = [];
+  const chat = provider.chat.bind(provider);
+  provider.chat = async (p) => {
+    seen.push(p);
+    return chat(p);
+  };
+  const agent = new Agent({
+    provider,
+    tools: convergenceTools(() => true),
+    workspaceRoot: os.tmpdir(),
+    approvalPolicy: "auto",
+    systemPrompt: "BASE",
+    maxTurns: 3,
+  });
+  provider.queue = [shellCall(1, "node a.js"), shellCall(2, "node b.js"), shellCall(3, "node c.js"), shellCall(4, "node d.js")];
+  provider.queue[3]!.text = "Summary: partly done.";
+  const res = await agent.run("long task");
+  assert.equal(res.turnLimit, true);
+  assert.equal(res.turns, 3);
+  assert.equal(res.finalText, "Summary: partly done.");
+  assert.equal(seen.length, 4, "one extra wrap-up call");
+  const msgs = agent.getMessages();
+  const last = msgs[msgs.length - 1]!;
+  assert.equal(last.role, "assistant");
+  assert.equal(last.toolCalls, undefined, "tool calls in the wrap-up reply are dropped");
+  assert.match(msgs[msgs.length - 2]!.content, /\[turn limit reached\] This run has used all 3 turns/);
+  assert.equal(msgs.filter((m) => m.role === "tool").length, 3, "the dropped call never ran");
+
+  // A finished run is not flagged, and the wrap-up can be turned off.
+  const p2 = new ScriptProvider();
+  const quiet = new Agent({
+    provider: p2,
+    tools: convergenceTools(() => true),
+    workspaceRoot: os.tmpdir(),
+    approvalPolicy: "auto",
+    systemPrompt: "BASE",
+    maxTurns: 2,
+    wrapUpOnTurnLimit: false,
+  });
+  p2.queue = [shellCall(1, "node a.js"), shellCall(2, "node b.js"), { text: "never asked", toolCalls: [] }];
+  const r2 = await quiet.run("x");
+  assert.equal(r2.turnLimit, true);
+  assert.equal(p2.queue.length, 1, "no wrap-up call when disabled");
+  p2.queue = [];
+  const r3 = await quiet.run("y");
+  assert.equal(r3.turnLimit, undefined, "finished runs are not flagged");
 }
 
 // ------------------------------------------------------------ token estimation

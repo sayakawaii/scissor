@@ -36,6 +36,15 @@ export interface ReminderContext {
   callsSinceTodoWrite: number;
   /** Files edited since verification last ran. */
   unverifiedEdits: number;
+  /** Current turn and the run's turn cap (absent outside a run). */
+  turn?: number;
+  maxTurns?: number;
+  /** Turns since the project's tests last passed after an edit, while still green. */
+  turnsSinceGreen?: number;
+  /** The test command that passed. */
+  greenCommand?: string;
+  /** A file this run created that the last (failed) shell command ran. */
+  scratchFile?: string;
 }
 
 export interface Reminder {
@@ -125,6 +134,97 @@ const unverifiedEditsReminder: Reminder = {
   },
 };
 
+/** Turns after a green test run before we ask whether the work is done. */
+const POST_GREEN_TURNS = [4, 8];
+
+/**
+ * The run's turn budget is invisible to the model, so at the cap it is cut off
+ * mid-action with no summary and scratch files left behind. Warn once with room
+ * to wrap up, and again when only the final turn remains.
+ */
+const turnBudgetReminder: Reminder = {
+  name: "turn-budget",
+  shouldTrigger(ctx) {
+    if (ctx.turn === undefined || ctx.maxTurns === undefined) return false;
+    const left = ctx.maxTurns - ctx.turn;
+    return left === 1 || left === wrapUpTurns(ctx.maxTurns);
+  },
+  generate(ctx) {
+    const left = ctx.maxTurns! - ctx.turn!;
+    if (left === 1) {
+      return (
+        `Your next turn is the last one in this run. Reply with your final summary ` +
+        `(what is done, what is not, how it was verified) instead of calling more tools.`
+      );
+    }
+    return (
+      `${left} turns remain in this run (turn ${ctx.turn} of ${ctx.maxTurns}). Wrap up: ` +
+      `get the work into a correct, tested state, remove scratch files you created, ` +
+      `and finish with a summary. Unfinished work can continue in a follow-up.`
+    );
+  },
+};
+
+function wrapUpTurns(maxTurns: number): number {
+  return Math.max(2, Math.round(maxTurns * 0.2));
+}
+
+/**
+ * Past the point where the project's tests went green, models tend to keep
+ * inventing verification — bespoke stress scripts, differential runs against a
+ * third-party implementation — and can "fix" correct code toward the wrong
+ * oracle. Ask, a few turns in, whether the request is already met.
+ */
+const postGreenReminder: Reminder = {
+  name: "post-green",
+  shouldTrigger(ctx) {
+    return ctx.turnsSinceGreen !== undefined && POST_GREEN_TURNS.includes(ctx.turnsSinceGreen);
+  },
+  generate(ctx) {
+    return (
+      `The project's tests passed ${ctx.turnsSinceGreen} turns ago (\`${ctx.greenCommand}\`) ` +
+      `and you are still working. If the request is satisfied, stop and give your final ` +
+      `summary now. Keep any further checking brief, treat the task's own spec as the ` +
+      `authority (don't change specified behavior to match another implementation), ` +
+      `and remove scratch files you created.`
+    );
+  },
+};
+
+/** Failures of a self-written check before we point at the check itself. */
+const SCRATCH_FAILURES = 2;
+
+function scratchLoop(ctx: ReminderContext): boolean {
+  return (
+    ctx.tool === "run_shell" &&
+    ctx.failed &&
+    ctx.consecutiveFailures >= SCRATCH_FAILURES &&
+    ctx.scratchFile !== undefined &&
+    ctx.turnsSinceGreen !== undefined
+  );
+}
+
+/**
+ * A check script the agent wrote this run keeps failing while the project's own
+ * tests pass. The generic "change approach" advice keeps it debugging the check;
+ * name the likelier culprit and offer the exit.
+ */
+const scratchLoopReminder: Reminder = {
+  name: "scratch-loop",
+  shouldTrigger: scratchLoop,
+  generate(ctx) {
+    return (
+      `${ctx.consecutiveFailures} runs of your own scratch check (\`${ctx.scratchFile}\`) have ` +
+      `failed while the project's tests pass (\`${ctx.greenCommand}\`). A check you wrote ` +
+      `this run is as likely to be wrong as the code. Unless you can name the spec rule the ` +
+      `code breaks, delete the check and finish.`
+    );
+  },
+};
+
+/** Reminders that steer a run toward finishing; `SCISSOR_NO_CONVERGE=1` drops them. */
+export const CONVERGENCE_REMINDERS: readonly string[] = ["turn-budget", "post-green", "scratch-loop"];
+
 /** The reminders enabled by default, in the order they are reported. */
 export function defaultReminders(): Reminder[] {
   return [
@@ -132,7 +232,18 @@ export function defaultReminders(): Reminder[] {
     idleTodoReminder,
     staleTodoReminder,
     unverifiedEditsReminder,
+    turnBudgetReminder,
+    postGreenReminder,
+    scratchLoopReminder,
   ];
+}
+
+/** Commands that run a project's tests (as opposed to ad-hoc scripts). */
+const TEST_COMMAND =
+  /(\btest\b|\btests\b|\.test\.|\.spec\.|\bjest\b|\bvitest\b|\bmocha\b|\bpytest\b|\bunittest\b|\bgo\s+test\b|\bcargo\s+test\b)/i;
+
+export function isTestCommand(command: string): boolean {
+  return TEST_COMMAND.test(command);
 }
 
 /**
@@ -162,7 +273,53 @@ export class ReminderTracker {
   private readonly streaks = new Map<string, number>();
   private total = 0;
   private sinceTodoWrite = 0;
-  private unverified = 0;
+  private unverifiedAnon = 0;
+  private readonly unverifiedFiles = new Set<string>();
+  private turn?: number;
+  private maxTurns?: number;
+  private edited = false;
+  private green?: { turn: number; command: string };
+  private readonly created = new Set<string>();
+  private scratchFile?: string;
+
+  /** A new run (user request) began: turn, green and created-file state are per-run. */
+  startRun(): void {
+    this.turn = undefined;
+    this.maxTurns = undefined;
+    this.edited = false;
+    this.green = undefined;
+    this.created.clear();
+    this.scratchFile = undefined;
+  }
+
+  /** The agent created a new file this run. */
+  noteCreated(file: string): void {
+    const base = file.replace(/\\/g, "/").split("/").pop();
+    if (base) this.created.add(base);
+  }
+
+  /** A new turn of a run with the given cap started. */
+  noteTurn(turn: number, maxTurns: number): void {
+    this.turn = turn;
+    this.maxTurns = maxTurns;
+  }
+
+  /**
+   * A shell command finished. A passing test run after this run's edits starts
+   * a green streak; a failing one ends it. Other commands don't affect it.
+   */
+  noteCommand(command: string, ok: boolean): void {
+    this.scratchFile = ok ? undefined : [...this.created].find((f) => command.includes(f));
+    if (!isTestCommand(command)) return;
+    if (!ok) {
+      this.green = undefined;
+      return;
+    }
+    this.noteVerified();
+    if (this.edited && !this.green && this.turn !== undefined) {
+      this.green = { turn: this.turn, command: command.length > 80 ? `${command.slice(0, 77)}...` : command };
+    }
+  }
 
   /** Record a finished tool call. */
   record(tool: string, failed: boolean): void {
@@ -177,12 +334,16 @@ export class ReminderTracker {
     this.sinceTodoWrite = 0;
   }
 
-  noteEdit(): void {
-    this.unverified += 1;
+  /** A file was edited; repeated edits to one file count once. */
+  noteEdit(file?: string): void {
+    if (file) this.unverifiedFiles.add(file.replace(/\\/g, "/").replace(/^\.\//, ""));
+    else this.unverifiedAnon += 1;
+    this.edited = true;
   }
 
   noteVerified(): void {
-    this.unverified = 0;
+    this.unverifiedAnon = 0;
+    this.unverifiedFiles.clear();
   }
 
   context(tool: string, failed: boolean, todos: readonly TodoItem[]): ReminderContext {
@@ -194,7 +355,14 @@ export class ReminderTracker {
       consecutiveFailures: this.streaks.get(tool) ?? 0,
       todos,
       callsSinceTodoWrite: this.sinceTodoWrite,
-      unverifiedEdits: this.unverified,
+      unverifiedEdits: this.unverifiedAnon + this.unverifiedFiles.size,
+      ...(this.turn !== undefined && this.maxTurns !== undefined
+        ? { turn: this.turn, maxTurns: this.maxTurns }
+        : {}),
+      ...(this.green && this.turn !== undefined
+        ? { turnsSinceGreen: this.turn - this.green.turn, greenCommand: this.green.command }
+        : {}),
+      ...(this.scratchFile ? { scratchFile: this.scratchFile } : {}),
     };
   }
 
@@ -203,6 +371,8 @@ export class ReminderTracker {
     this.streaks.clear();
     this.total = 0;
     this.sinceTodoWrite = 0;
-    this.unverified = 0;
+    this.unverifiedAnon = 0;
+    this.unverifiedFiles.clear();
+    this.startRun();
   }
 }

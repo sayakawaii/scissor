@@ -591,8 +591,19 @@ Rather than injecting extra messages (which costs a round trip and complicates
 the transcript), situational nudges are appended onto the **last tool result**.
 Per-turn counters drive them: N consecutive failures on one tool suggests trying
 a different approach; a task list with nothing in progress, or untouched for many
-calls, gets flagged; edits without a verification run get flagged. This
-complements the oscillation guard, which only blocks *byte-identical* repeats.
+calls, gets flagged; edits to several files without a verification run get
+flagged. This complements the oscillation guard, which only blocks
+*byte-identical* repeats.
+
+A second group steers long runs toward finishing (measured with
+`scripts/converge.mts`, below): the agent is told when 20% of its turn budget
+remains and when the next turn is its last; a few turns after the project's
+tests go green it is asked whether the request is already met; and when a check
+script it wrote this run keeps failing while the project's tests pass, it is
+pointed at the check rather than the code. If the turn cap is hit anyway, one
+extra tool-free call makes the run end on a summary (`turnLimit` in the result)
+instead of a dangling tool call. `SCISSOR_NO_CONVERGE=1` turns all of this off,
+along with the matching system-prompt guidance.
 
 ### Long-term (persistent) memory
 
@@ -831,6 +842,18 @@ pass and turns deltas. Under `--strict` any newly broken task fails the command.
 scissor ab                                  # baseline vs advice-on (default)
 scissor ab --candidate route --strict       # baseline vs route-enforce, fail on regressions
 scissor ab -t create-file,fix-bug           # scope to specific tasks
+```
+
+**Convergence study.** Pass/fail hides *how* a long run got there.
+`scripts/converge.mts` runs tasks N times per arm, snapshots the workspace after
+every mutating call, and runs the hidden probe on each snapshot afterwards, so it
+reports the first turn the work was actually correct, turns spent after that,
+solved→broken regressions, turn-cap hits, and redundant/failed calls. Arms are
+env overrides (`chat` = router off, `name:ENV=1;ENV2=x` for anything else).
+
+```bash
+node --import tsx scripts/converge.mts --task semver-range,lru-ttl-cache --runs 4 \
+  --arms "noconv:SCISSOR_NO_CONVERGE=1,converge:X=1" --out evals/converge
 ```
 
 ## Self-iteration (experimental)

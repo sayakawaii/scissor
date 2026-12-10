@@ -87,6 +87,8 @@ const call = (id: string, name = "write_file") => ({ id, name, arguments: { path
   assert.equal(v.running, false);
   assert.equal(v.prompts.length, 0);
   assert.equal(v.items.at(-1)!.kind === "notice" && v.items.at(-1)!.text, "Stopped.");
+  v = reduce(v, { type: "run_end", result: { finalText: "summary", turns: 25, aborted: false, turnLimit: true } });
+  assert.match(v.items.at(-1)!.kind === "notice" ? v.items.at(-1)!.text : "", /Turn limit reached after 25 turns/);
 
   // A crash ends the session and surfaces the stderr reason; a clean exit is quiet.
   const crashed = reduce(v, { type: "exit", code: 3, reason: "boom" });

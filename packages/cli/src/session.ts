@@ -14,6 +14,8 @@ import {
   defaultTools,
   chatTools,
   createOscillationGuard,
+  CONVERGENCE_REMINDERS,
+  defaultReminders,
   EXPERIENCE_SCHEMA_VERSION,
   getConfigDir,
   listWorkspaceFiles,
@@ -458,6 +460,7 @@ export async function createSession(opts: SessionOptions = {}): Promise<Session>
   const tools: Tool[] = mcp ? [...baseTools, ...mcp.tools] : baseTools;
 
   const sandbox = resolveSandbox(workspaceRoot);
+  const convergeDisabled = process.env.SCISSOR_NO_CONVERGE === "1";
 
   // Built after the tool set so the prompt's inventory is generated from the
   // tools this session really has, MCP tools included.
@@ -473,6 +476,7 @@ export async function createSession(opts: SessionOptions = {}): Promise<Session>
     tdd,
     clarify: clarifyMode === "always",
     experienceAdvice,
+    noConvergeGuidance: convergeDisabled,
   });
   const agent = new Agent({
     provider,
@@ -491,6 +495,12 @@ export async function createSession(opts: SessionOptions = {}): Promise<Session>
     initialTodos: opts.resume?.todos,
     guardrails: routerGuard ? [createOscillationGuard(), routerGuard] : [createOscillationGuard()],
     autoClarify: clarifyMode === "auto",
+    ...(convergeDisabled
+      ? {
+          reminders: defaultReminders().filter((r) => !CONVERGENCE_REMINDERS.includes(r.name)),
+          wrapUpOnTurnLimit: false,
+        }
+      : {}),
   });
 
   const now = new Date().toISOString();

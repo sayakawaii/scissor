@@ -221,6 +221,13 @@ export function reduce(v: SessionView, a: Action): SessionView {
           text: `Restart requested: ${a.result.restartRequested.reason}`,
         });
       }
+      if (a.result.turnLimit) {
+        return push(done, {
+          kind: "notice",
+          tone: "info",
+          text: `Turn limit reached after ${a.result.turns} turns. Say "continue" to keep going.`,
+        });
+      }
       return done;
     }
     case "run_error":

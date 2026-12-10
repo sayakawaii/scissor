@@ -200,6 +200,9 @@ async function runAgentTurn(
       return { exitCode: RESTART_EXIT_CODE };
     }
     if (result.aborted) process.stdout.write(theme.warn("(interrupted)\n"));
+    if (result.turnLimit) {
+      process.stdout.write(theme.dim(`(turn limit reached after ${result.turns} turns; say "continue" to keep going)\n`));
+    }
     return { result };
   } catch (err) {
     renderer.finish();
