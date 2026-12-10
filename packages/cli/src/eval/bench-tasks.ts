@@ -1,5 +1,6 @@
 import { exists, read, runNode, write } from "./task-helpers.js";
 import { GO_TASKS } from "./go-tasks.js";
+import { SPEC_TASKS } from "./bench-spec-tasks.js";
 import { EVAL_TASKS, type EvalTask } from "./tasks.js";
 
 // Bench tasks allow a slightly longer per-run budget than the quick eval suite.
@@ -586,6 +587,7 @@ export const BENCH_TASKS: EvalTask[] = [
       return { pass: true, detail: "40-bit big-endian decode fixed (probe passes)" };
     },
   },
+  ...SPEC_TASKS,
 ];
 
 /**

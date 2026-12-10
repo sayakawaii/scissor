@@ -880,7 +880,13 @@ Each task reports pass/fail with turns and timing, plus a per-provider pass rate
 
 `scissor bench` runs a harder, more differentiating suite (scaffold a CLI, debug
 a failing test, multi-file rename refactor, CSV data transform, dependency
-version lookup in a larger tree) and — importantly — is **agent-agnostic**: the
+version lookup in a larger tree, buried bugs among look-alike modules). A
+second group of tasks tests whether the agent works to the spec rather than to
+the test. Each ships a README spec and a test that covers only part of it, and
+a hidden probe scores against the whole spec. The tasks: npm-style semver
+ranges, a multi-bug LRU+TTL cache, a concurrency-limited async pool, migrating
+a data layer to `fs/promises` across callers, and making a quadratic merge
+fast without changing its output. The suite is **agent-agnostic**: the
 exact same tasks and objective checks can score scissor *or any headless agent*,
 so a head-to-head is apples-to-apples.
 

@@ -31,6 +31,8 @@ import {
   type BenchmarkProvenance,
 } from "../packages/cli/src/eval/matrix.js";
 import { parseArm, resolveTaskSet } from "../packages/cli/src/commands/benchmark.js";
+import { BENCH_TASKS } from "../packages/cli/src/eval/bench-tasks.js";
+import { EVAL_TASKS } from "../packages/cli/src/eval/tasks.js";
 import { estimateCost } from "../packages/cli/src/eval/runner.js";
 import type { TaskResult } from "../packages/cli/src/eval/runner.js";
 import { priceFor } from "../packages/cli/src/trace-report.js";
@@ -379,8 +381,11 @@ const md = formatBenchmarkMarkdown(report);
   assert.throws(() => parseArm("", defaultModelFor), /missing provider/);
 
   assert.equal(resolveTaskSet({ tasks: "eval" }).tasks.length, 6);
-  assert.equal(resolveTaskSet({ tasks: "bench" }).tasks.length, 11);
-  assert.equal(resolveTaskSet({ tasks: "all" }).tasks.length, 17);
+  assert.deepEqual(resolveTaskSet({ tasks: "bench" }).tasks.map((t) => t.id), BENCH_TASKS.map((t) => t.id));
+  assert.deepEqual(
+    resolveTaskSet({ tasks: "all" }).tasks.map((t) => t.id),
+    [...EVAL_TASKS, ...BENCH_TASKS].map((t) => t.id),
+  );
   assert.equal(resolveTaskSet({}).name, "eval", "defaults to the cheap hermetic set");
   assert.deepEqual(
     resolveTaskSet({ task: "create-file,edit-json" }).tasks.map((t) => t.id),
