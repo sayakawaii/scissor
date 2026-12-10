@@ -35,6 +35,8 @@ export interface SelfEditDeps {
   supervise(opts: SupervisorOptions): Promise<number>;
   /** The self-update gate, read on every restart so a settings change applies. */
   verify(repo: string): Promise<VerifyResult>;
+  /** What `verify` currently checks, for the progress log. */
+  describeVerify?(): string;
   send(update: EngineUpdate): void;
   maxRestarts?: number;
 }
@@ -110,6 +112,7 @@ export class SelfEditController {
         sessionPath: this.deps.sessionPath(run.sessionId),
         runChild,
         verify,
+        ...(this.deps.describeVerify ? { describeVerify: this.deps.describeVerify } : {}),
         log: (m) => emit({ phase: "log", message: stripAnsi(m).trim() }),
         ...(this.deps.maxRestarts !== undefined ? { maxRestarts: this.deps.maxRestarts } : {}),
       })

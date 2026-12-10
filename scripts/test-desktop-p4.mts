@@ -116,6 +116,12 @@ const tmp = mkdtempSync(path.join(tmpdir(), "scissor-p4-"));
   assert.match(main, /dist\/renderer\/index\.html/);
   assert.ok(cfg.mac.extendInfo.NSMicrophoneUsageDescription, "macOS needs a mic usage string or dictation is denied");
 
+  // electron-builder derives the .ico/.icns from build/icon.png, which must be at least 512px (1024 for Retina).
+  const png = readFileSync("packages/desktop/build/icon.png");
+  assert.equal(png.subarray(1, 4).toString("latin1"), "PNG");
+  assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [1024, 1024], "icon.png is 1024x1024");
+  assert.equal((cfg as { directories?: { buildResources?: string } }).directories?.buildResources, "build");
+
   const pkg = JSON.parse(readFileSync("packages/desktop/package.json", "utf8")) as { dependencies?: object; main: string };
   assert.equal(pkg.dependencies, undefined, "runtime deps are bundled; listing any would pack workspace symlinks");
   assert.equal(pkg.main, "dist/main/main.js");

@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2a2f3a"/>
+      <stop offset="1" stop-color="#16181d"/>
+    </linearGradient>
+    <linearGradient id="a" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#9ab8ff"/>
+      <stop offset="1" stop-color="#5f86e8"/>
+    </linearGradient>
+    <linearGradient id="b" x1="1" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#e3e8f5"/>
+      <stop offset="1" stop-color="#aab3c8"/>
+    </linearGradient>
+  </defs>
+  <rect x="80" y="80" width="864" height="864" rx="190" fill="url(#bg)"/>
+  <rect x="81.5" y="81.5" width="861" height="861" rx="188.5" fill="none" stroke="#3a404c" stroke-width="3"/>
+
+  <!-- Blade B (up-right) with its handle ring down-left; drawn first so A crosses over it. -->
+  <g fill="none" stroke="url(#b)" stroke-linecap="round">
+    <line x1="512" y1="470" x2="408" y2="672" stroke-width="44"/>
+    <circle cx="372" cy="752" r="82" stroke-width="42"/>
+  </g>
+  <path d="M690 158 Q700 166 693 182 L535 483 L489 457 Z" fill="url(#b)"/>
+
+  <!-- Blade A (up-left) with its handle ring down-right. -->
+  <g fill="none" stroke="url(#a)" stroke-linecap="round">
+    <line x1="512" y1="470" x2="616" y2="672" stroke-width="44"/>
+    <circle cx="652" cy="752" r="82" stroke-width="42"/>
+  </g>
+  <path d="M334 158 Q324 166 331 182 L489 483 L535 457 Z" fill="url(#a)"/>
+
+  <circle cx="512" cy="470" r="26" fill="#16181d"/>
+  <circle cx="512" cy="470" r="12" fill="#7aa2f7"/>
+</svg>

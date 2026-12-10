@@ -15,7 +15,15 @@ import {
   type MenuItemConstructorOptions,
 } from "electron";
 import { getConfigDir, getSessionPath, listSessions, loadConfig, resolveBaseURL, type ProviderId } from "@scissor/core";
-import { resolveVoiceEngine, runSupervisor, speakableText, verifyBuild, verifySelfUpdate } from "@scissor/cli/host";
+import {
+  BUILD_VERIFY_DESCRIPTION,
+  FULL_VERIFY_DESCRIPTION,
+  resolveVoiceEngine,
+  runSupervisor,
+  speakableText,
+  verifyBuild,
+  verifySelfUpdate,
+} from "@scissor/cli/host";
 import { dailyUsage, experienceReportFromDir, summarizeTraces, traceReport } from "@scissor/cli/insights";
 import {
   IPC,
@@ -144,6 +152,7 @@ const selfEdit = repo
       sessionPath: getSessionPath,
       supervise: runSupervisor,
       verify: (r) => (settings.get().selfEditEval ? verifySelfUpdate(r) : verifyBuild(r)),
+      describeVerify: () => (settings.get().selfEditEval ? FULL_VERIFY_DESCRIPTION : BUILD_VERIFY_DESCRIPTION),
       send: sendUpdate,
     })
   : undefined;
@@ -175,6 +184,8 @@ function createWindow(): void {
     minHeight: 560,
     title: "scissor",
     backgroundColor: "#16181d",
+    // A packaged build's executable carries the icon; from the repo, Electron's own would show.
+    ...(app.isPackaged ? {} : { icon: path.join(appRoot, "build/icon.png") }),
     webPreferences: {
       preload: path.join(appRoot, "dist/preload/preload.cjs"),
       contextIsolation: true,

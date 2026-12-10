@@ -4,7 +4,13 @@
  * the local voice engines. Nothing here touches the terminal unless the
  * caller leaves `log` at its default.
  */
-export { runSupervisor, type ChildRunInfo, type SupervisorOptions } from "./self/supervisor.js";
+export {
+  BUILD_VERIFY_DESCRIPTION,
+  FULL_VERIFY_DESCRIPTION,
+  runSupervisor,
+  type ChildRunInfo,
+  type SupervisorOptions,
+} from "./self/supervisor.js";
 export { verifyBuild, verifyEval, verifySelfUpdate, type VerifyResult } from "./self/verify.js";
 export { getHead, rollbackTo } from "./self/checkpoint.js";
 export { RESTART_EXIT_CODE } from "./self/repo.js";

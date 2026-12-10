@@ -18,8 +18,13 @@ export interface SupervisorOptions {
   /** Injectable verifier (defaults to type-check + build + eval suite). */
   verify?: (repo: string) => Promise<VerifyResult>;
   log?: (msg: string) => void;
+  /** What the verifier checks, for the progress log (read on every restart). */
+  describeVerify?: () => string;
   maxRestarts?: number;
 }
+
+export const FULL_VERIFY_DESCRIPTION = "type-check + build + eval suite; the eval step calls the model and may take ~1 min";
+export const BUILD_VERIFY_DESCRIPTION = "type-check + build";
 
 /**
  * Supervise a self-editing scissor agent. Spawns the agent child; when the
@@ -56,11 +61,8 @@ export async function runSupervisor(opts: SupervisorOptions): Promise<number> {
     const cp = await createCheckpoint(repo, `scissor self-update (gen ${generation})`);
     if (!cp.ok) log(theme.warn(`[supervisor] checkpoint warning: ${cp.detail}`));
 
-    log(
-      theme.info(
-        "[supervisor] verifying new version (type-check + build + eval suite; the eval step calls the model and may take ~1 min)...",
-      ),
-    );
+    const what = opts.describeVerify?.() ?? FULL_VERIFY_DESCRIPTION;
+    log(theme.info(`[supervisor] verifying new version (${what})...`));
     const v = await verify(repo);
 
     if (v.ok) {

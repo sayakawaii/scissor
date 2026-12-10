@@ -19,7 +19,14 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { SessionInfo } from "@scissor/core";
-import { runSupervisor, type SttProvider, type TtsProvider, type VerifyResult } from "../packages/cli/src/host.js";
+import {
+  BUILD_VERIFY_DESCRIPTION,
+  FULL_VERIFY_DESCRIPTION,
+  runSupervisor,
+  type SttProvider,
+  type TtsProvider,
+  type VerifyResult,
+} from "../packages/cli/src/host.js";
 import type { EngineUpdate, SelfUpdate, VoiceStatus } from "../packages/desktop/src/shared/bridge.js";
 import {
   applyProxyEnv,
@@ -114,8 +121,12 @@ const phase = (p: SelfUpdate["phase"]) => (u: EngineUpdate) => u.kind === "selfU
     sessionPath: (id) => path.join(tmp, "no-such-dir", `${id}.json`),
     supervise: runSupervisor,
     verify: async () => verdicts.shift() ?? { ok: true, step: "build", detail: "" },
+    describeVerify: () => describe,
     send,
   });
+  let describe = BUILD_VERIFY_DESCRIPTION;
+  const verifyLogs = () =>
+    updates.flatMap((u) => (u.kind === "selfUpdate" && u.update.phase === "log" && u.update.message.includes("verifying") ? [u.update.message] : []));
   const { engineId, info } = await ctl.start({ approvalPolicy: "auto" });
   assert.equal(info.workspaceRoot, repo);
   assert.ok(ctl.has(engineId));
@@ -134,6 +145,10 @@ const phase = (p: SelfUpdate["phase"]) => (u: EngineUpdate) => u.kind === "selfU
   assert.match(git("log", "-1", "--format=%s"), /self-update \(gen 1\)/);
   assert.equal(readFileSync(path.join(repo, "a.txt"), "utf8"), "v1\n");
 
+  // The progress log describes the checks actually configured, re-read per reload.
+  assert.deepEqual(verifyLogs(), ["[supervisor] verifying new version (type-check + build)..."]);
+  describe = FULL_VERIFY_DESCRIPTION;
+
   // A bad edit: rolled back to the last good checkpoint, then resumed again.
   writeFileSync(path.join(repo, "a.txt"), "broken\n");
   writeFileSync(path.join(repo, "junk.txt"), "new file\n");
@@ -144,6 +159,7 @@ const phase = (p: SelfUpdate["phase"]) => (u: EngineUpdate) => u.kind === "selfU
   assert.ok(rolled.kind === "selfUpdate" && rolled.update.phase === "rolledBack" && rolled.update.step === "typecheck");
   await next(phase("restarted"), mark);
   assert.equal(readFileSync(path.join(repo, "a.txt"), "utf8"), "v1\n", "tracked change reverted");
+  assert.match(verifyLogs()[1] ?? "", /eval suite/);
   assert.equal(existsSync(path.join(repo, "junk.txt")), false, "new file removed");
   assert.ok(updates.some((u) => phase("log")(u) && u.kind === "selfUpdate" && u.update.phase === "log" && !u.update.message.includes("\x1b")), "logs are ANSI-free");
 
